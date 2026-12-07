@@ -255,7 +255,7 @@ class AcademicClient:
         )
         sample = (html or "")[:200]
 
-        if status in (302, 303) or self._looks_like_login_page(html):
+        def _failure(reason: str) -> dict[str, Any]:
             return {
                 "success": False,
                 "status_code": status,
@@ -263,27 +263,44 @@ class AcademicClient:
                 "rows": [],
                 "headers": [],
                 "html_sample": sample,
-                "reason": "SESSION_EXPIRED",
+                "reason": reason,
+                "row_count": 0,
+                "malformed_rows": 0,
             }
 
-        headers: list[str] = []
-        rows: list[dict[str, str]] = []
+        if status in (302, 303) or self._looks_like_login_page(html):
+            return _failure("SESSION_EXPIRED")
 
+        if status != 200:
+            return _failure("UPSTREAM_ERROR")
+
+        table = None
         if BeautifulSoup is not None:
             soup = BeautifulSoup(html, "html.parser")
             table = soup.select_one("#dataList")
-            if table:
-                ths = table.select("tr th")
-                headers = [(th.get_text() or "").strip() for th in ths if (th.get_text() or "").strip()]
-                for tr in table.select("tr")[1:]:
-                    tds = [(td.get_text() or "").strip() for td in tr.select("td")]
-                    if not any(tds):
-                        continue
-                    if headers and len(tds) >= len(headers):
-                        row = {headers[i]: tds[i] for i in range(len(headers))}
-                    else:
-                        row = {str(i): tds[i] for i in range(len(tds))}
-                    rows.append(row)
+
+        if table is None:
+            return _failure("UNRECOGNIZED_PAGE")
+
+        ths = table.select("tr th")
+        headers = [(th.get_text() or "").strip() for th in ths if (th.get_text() or "").strip()]
+        if not headers:
+            return _failure("UNRECOGNIZED_PAGE")
+
+        rows: list[dict[str, str]] = []
+        malformed_rows = 0
+        for tr in table.select("tr")[1:]:
+            tds = [(td.get_text() or "").strip() for td in tr.select("td")]
+            if not any(tds):
+                continue
+            if len(tds) != len(headers):
+                malformed_rows += 1
+            # 永远按表头映射：少列补 ""，多列忽略多余；不产生 "0"/"1" 列序号键。
+            row = {
+                header: (tds[index] if index < len(tds) else "")
+                for index, header in enumerate(headers)
+            }
+            rows.append(row)
 
         return {
             "success": True,
@@ -292,6 +309,8 @@ class AcademicClient:
             "headers": headers,
             "rows": rows,
             "html_sample": sample,
+            "row_count": len(rows),
+            "malformed_rows": malformed_rows,
         }
 
     def _clean_text(self, s: str) -> str:
