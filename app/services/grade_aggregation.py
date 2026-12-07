@@ -178,17 +178,17 @@ def _row_payload(
     """输出行 = 规范行 + rowOrdinal + countedInDenominator + passed + passReason。"""
     row = attempt.row
     return {
-        "course_code": row.course_code,
-        "course_name": row.course_name,
+        "courseCode": row.course_code,
+        "courseName": row.course_name,
         "credit": row.credit,
-        "score_raw": row.score_raw,
-        "gpa_raw": row.gpa_raw,
-        "score_value": row.score_value,
-        "gpa_value": row.gpa_value,
-        "row_semester": row.row_semester,
-        "makeup_semester": row.makeup_semester,
-        "attempt_type": row.attempt_type,
-        "grade_flag": row.grade_flag,
+        "score": row.score_raw,
+        "gpa": row.gpa_raw,
+        "scoreValue": row.score_value,
+        "gpaValue": row.gpa_value,
+        "semester": row.row_semester,
+        "makeupSemester": row.makeup_semester,
+        "attemptType": row.attempt_type,
+        "gradeFlag": row.grade_flag,
         # 输入行位置，仅作稳定标识（用于两次渲染顺序一致），不代表时序。
         "rowOrdinal": attempt.ordinal,
         "countedInDenominator": counted_in_denominator,

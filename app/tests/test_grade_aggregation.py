@@ -84,8 +84,8 @@ def test_case1_same_code_takes_highest_and_all_counts_every_row() -> None:
     counted = entry["counted"]
     assert counted is not None
     assert "raw" not in counted
-    assert counted["score_value"] == 71.0
-    assert counted["gpa_value"] == pytest.approx(2.1)
+    assert counted["scoreValue"] == 71.0
+    assert counted["gpaValue"] == pytest.approx(2.1)
     assert counted["credit"] == 3.0
     assert counted["passed"] is True
     assert counted["passReason"] is None
@@ -123,7 +123,7 @@ def test_case2_zero_scores_are_absent_and_max_takes_60() -> None:
     [entry] = _entries(result, "CS2001")
     counted = entry["counted"]
     assert counted is not None
-    assert counted["score_value"] == 60.0
+    assert counted["scoreValue"] == 60.0
     assert counted["passed"] is True
     assert counted["rowOrdinal"] == 3
 
@@ -131,7 +131,7 @@ def test_case2_zero_scores_are_absent_and_max_takes_60() -> None:
     assert attempts[0]["passed"] is False
     assert attempts[0]["passReason"] is None
     for ordinal in (1, 2):
-        assert attempts[ordinal]["score_value"] == 0.0
+        assert attempts[ordinal]["scoreValue"] == 0.0
         assert attempts[ordinal]["passed"] is False
         assert attempts[ordinal]["passReason"] == "absent"
         assert attempts[ordinal]["countedInDenominator"] is False
@@ -163,9 +163,9 @@ def test_case3_grade_labels_use_gpa_without_label_table() -> None:
     [entry] = _entries(result, "PE1001")
     counted = entry["counted"]
     assert counted is not None
-    assert counted["score_raw"] == "优"
-    assert counted["score_value"] is None
-    assert counted["gpa_value"] == pytest.approx(4.5)
+    assert counted["score"] == "优"
+    assert counted["scoreValue"] is None
+    assert counted["gpaValue"] == pytest.approx(4.5)
     assert counted["passed"] is True
     assert counted["passReason"] is None
     # 95 来自 4.5 * 10 + 50，不查任何标签表。
@@ -229,7 +229,7 @@ def test_case5_cross_semester_repeats_group_by_code_and_keep_input_order() -> No
     assert morning["attemptCount"] == 4
     assert [attempt["rowOrdinal"] for attempt in morning["attempts"]] == [0, 2, 4, 6]
     assert morning["counted"]["rowOrdinal"] == 2
-    assert morning["counted"]["gpa_value"] == pytest.approx(4.5)
+    assert morning["counted"]["gpaValue"] == pytest.approx(4.5)
 
     reading1 = _entries(result, "PE2002")[0]
     assert reading1["attemptCount"] == 2
@@ -352,7 +352,7 @@ def test_unrecognized_grade_flag_is_unknown_in_both_calibers() -> None:
         [entry] = _entries(result, "BAD1")
         counted = entry["counted"]
         assert counted is not None
-        assert counted["score_value"] == 0.0
+        assert counted["scoreValue"] == 0.0
         assert counted["passed"] is None
         assert counted["passReason"] == "unknown"
         assert counted["countedInDenominator"] is True
@@ -656,8 +656,8 @@ def test_case10_max_derived_from_full_set_matches_direct_max() -> None:
     assert _counted_by_code(derived).keys() == _counted_by_code(direct).keys()
     for code, counted in _counted_by_code(derived).items():
         original = _counted_by_code(direct)[code]
-        assert counted["score_value"] == original["score_value"]
-        assert counted["gpa_value"] == original["gpa_value"]
+        assert counted["scoreValue"] == original["scoreValue"]
+        assert counted["gpaValue"] == original["gpaValue"]
 
 
 # ---------------------------------------------------------------------------
@@ -711,7 +711,7 @@ def test_case11_12_real_account_fixture(filename: str, caliber: str) -> None:
             counted = entry["counted"]
             # 真实数据里缺考 / 缓考不会进 max 视图。
             assert counted["passReason"] not in ("absent", "deferred")
-            assert not (counted["grade_flag"] or "").strip()
+            assert not (counted["gradeFlag"] or "").strip()
 
 
 # ---------------------------------------------------------------------------
