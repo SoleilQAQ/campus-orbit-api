@@ -302,11 +302,8 @@ class AcademicClient:
             }
             rows.append(row)
 
-        if not rows:
-            # 0 行不能被当成「成功但为空」：空响应不得覆盖上一份有效缓存。
-            # malformed_rows 只描述「部分行坏」，不适用于整页空的情况。
-            return _failure("EMPTY_RESULT")
-
+        # 表头完整但 0 行是学校「暂无数据」的正常页（汇总行被全空跳过），按成功空结果返回；
+        # 空 rows 不写缓存由仓库层判断，避免覆盖上一份有效数据。
         return {
             "success": True,
             "status_code": status,

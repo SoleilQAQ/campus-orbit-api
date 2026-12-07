@@ -191,7 +191,7 @@ async def test_grades_page_without_datalist_is_unrecognized(
 
 
 @pytest.mark.anyio
-async def test_grades_zero_rows_is_empty_result_failure(
+async def test_grades_zero_rows_is_success_with_empty_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = AcademicClient()
@@ -199,11 +199,11 @@ async def test_grades_zero_rows_is_empty_result_failure(
 
     result = await client.fetch_grades(cookies={}, semester="")
 
-    # 0 行不能当「成功但为空」，否则会写进缓存盖掉上一份有效数据。
-    assert result["success"] is False
-    assert result["reason"] == "EMPTY_RESULT"
+    # 表头完整 + 0 行是「暂无数据」的正常页；空 rows 不写缓存由仓库层守住。
+    assert result["success"] is True
+    assert "reason" not in result
     assert result["rows"] == []
-    assert result["headers"] == []
+    assert result["headers"] == HEADERS
     assert result["row_count"] == 0
     assert result["malformed_rows"] == 0
 
