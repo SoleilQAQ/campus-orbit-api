@@ -106,6 +106,8 @@ def test_case1_same_code_takes_highest_and_all_counts_every_row() -> None:
     assert all_stats["averageScore"] == pytest.approx((35 + 15 + 71) / 3)
     assert [entry["counted"]["rowOrdinal"] for entry in all_result["courses"]] == [0, 1, 2]
     assert all((entry["counted"]["countedInDenominator"] is True) for entry in all_result["courses"])
+    # all 口径下每条课程条目的 attempts 只放该行自身。
+    assert all(entry["attemptCount"] == 1 and len(entry["attempts"]) == 1 for entry in all_result["courses"])
 
 
 def test_case2_zero_scores_are_absent_and_max_takes_60() -> None:
@@ -135,7 +137,9 @@ def test_case2_zero_scores_are_absent_and_max_takes_60() -> None:
     assert attempts[3]["countedInDenominator"] is True
 
     all_result = aggregate_grades(rows, caliber="all")
+    assert all(entry["attemptCount"] == 1 and len(entry["attempts"]) == 1 for entry in all_result["courses"])
     all_attempts = {attempt["rowOrdinal"]: attempt for entry in all_result["courses"] for attempt in entry["attempts"]}
+    assert len(all_attempts) == 4
     for ordinal in (1, 2):
         assert all_attempts[ordinal]["passed"] is False
         assert all_attempts[ordinal]["passReason"] == "absent"
@@ -236,18 +240,19 @@ def test_case5_cross_semester_repeats_group_by_code_and_keep_input_order() -> No
     assert [attempt["rowOrdinal"] for attempt in reading2["attempts"]] == [3, 7]
     assert reading2["counted"]["rowOrdinal"] == 7
 
-    # attempts 原样保留输入行序（稳定标识），不推断时序。
+    # all 口径：每条按行条目 attempts 只含自身，按输入序排列（稳定标识），不推断时序。
     all_result = aggregate_grades(rows, caliber="all")
     assert all_result["stats"]["courseCount"] == 3
     assert all_result["stats"]["countedRowCount"] == 8
     assert [entry["counted"]["rowOrdinal"] for entry in all_result["courses"]] == list(range(8))
-    for code, expected_ordinals in {
-        "PE2001": [0, 2, 4, 6],
-        "PE2002": [1, 5],
-        "PE2003": [3, 7],
-    }.items():
-        for entry in _entries(all_result, code):
-            assert [attempt["rowOrdinal"] for attempt in entry["attempts"]] == expected_ordinals
+    for entry in all_result["courses"]:
+        assert entry["attemptCount"] == 1
+        assert [attempt["rowOrdinal"] for attempt in entry["attempts"]] == [
+            entry["counted"]["rowOrdinal"]
+        ]
+    assert [entry["counted"]["rowOrdinal"] for entry in _entries(all_result, "PE2001")] == [0, 2, 4, 6]
+    assert [entry["counted"]["rowOrdinal"] for entry in _entries(all_result, "PE2002")] == [1, 5]
+    assert [entry["counted"]["rowOrdinal"] for entry in _entries(all_result, "PE2003")] == [3, 7]
 
 
 def test_case6_all_attempts_absent_or_deferred_are_unresolved_in_max() -> None:
@@ -543,6 +548,14 @@ def test_case9_differential_against_naive_reference(caliber: str) -> None:
     for entry in result["courses"]:
         ordinals = [attempt["rowOrdinal"] for attempt in entry["attempts"]]
         assert ordinals == sorted(ordinals)
+        assert entry["attemptCount"] == len(entry["attempts"])
+        if caliber == "all":
+            assert entry["attemptCount"] == 1
+            assert entry["attempts"][0]["rowOrdinal"] == entry["counted"]["rowOrdinal"]
+        if entry["counted"] is not None:
+            assert entry["counted"]["rowOrdinal"] in {
+                attempt["rowOrdinal"] for attempt in entry["attempts"]
+            }
 
 
 def test_case10_max_derived_from_full_set_matches_direct_max() -> None:
@@ -606,6 +619,14 @@ def test_case11_12_real_account_fixture(filename: str, caliber: str) -> None:
     assert stats["totalCredits"] == expected_credits
     assert abs(stats["averageScore"] - expected_average) < 0.01
     assert abs(stats["gpa"] - expected_gpa) < 0.01
+
+    assert len(result["courses"]) == expected_rows
+    if caliber == "all":
+        # all 口径：一条修读行一个条目，attempts 只含自身。
+        assert all(entry["attemptCount"] == 1 and len(entry["attempts"]) == 1 for entry in result["courses"])
+    else:
+        # max 口径：一门课一个条目，attempts 为该编号全量尝试。
+        assert all(entry["attemptCount"] == len(entry["attempts"]) for entry in result["courses"])
 
     if caliber == "max":
         assert stats["unresolved"] == []

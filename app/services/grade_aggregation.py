@@ -328,34 +328,24 @@ def aggregate_grades(
     course_count = 0
 
     if caliber == "all":
-        # all：每条修读行都是一门「课」，attempts 仍给出同编号的全量尝试（输入序）。
-        by_code: dict[Any, list[int]] = {}
-        for index, attempt in enumerate(attempts):
-            key = _group_key(attempt, index)
-            by_code.setdefault(key, []).append(index)
-        course_count = len(by_code)
-
-        payloads_by_code: dict[Any, list[dict[str, Any]]] = {}
-        for key, indices in by_code.items():
-            payloads_by_code[key] = [
-                _row_payload(attempts[index], counted_in_denominator=True)
-                for index in indices
-            ]
-
-        for index, attempt in enumerate(attempts):
-            key = _group_key(attempt, index)
-            indices = by_code[key]
-            payloads = payloads_by_code[key]
-            counted_payload = payloads[indices.index(index)]
+        # all：每条修读行都是一门「课」，attempts 只放该行自身（长度 1）。
+        course_count = len(
+            {
+                _group_key(attempt, index)
+                for index, attempt in enumerate(attempts)
+            }
+        )
+        for attempt in attempts:
+            payload = _row_payload(attempt, counted_in_denominator=True)
             counted_attempts.append(attempt)
             courses.append(
                 {
                     "courseCode": attempt.row.course_code,
                     "courseName": attempt.row.course_name,
                     "credit": attempt.row.credit,
-                    "attemptCount": len(indices),
-                    "counted": counted_payload,
-                    "attempts": payloads,
+                    "attemptCount": 1,
+                    "counted": payload,
+                    "attempts": [payload],
                 }
             )
     else:
