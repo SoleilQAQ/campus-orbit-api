@@ -12,6 +12,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/campus_orbit_test
       OPENWEATHER_API_KEY: dummy
+      REDIS_URL: redis://localhost:6379/0
       UV_PYTHON: "3.14"
     steps:
       - uses: actions/checkout@v5
@@ -53,6 +54,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/campus_orbit_test
       OPENWEATHER_API_KEY: dummy
+      REDIS_URL: redis://localhost:6379/0
       UV_PYTHON: "3.14"
 
     steps:
