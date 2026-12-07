@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from sqlalchemy import (
@@ -11,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     UniqueConstraint,
 )
@@ -88,6 +90,13 @@ class AcademicGrade(Base):
     score: Mapped[Optional[str]] = mapped_column(String(32))
     gpa: Mapped[Optional[str]] = mapped_column(String(32))
 
+    row_semester: Mapped[Optional[str]] = mapped_column(String(32))
+    makeup_semester: Mapped[Optional[str]] = mapped_column(String(32))
+    attempt_type: Mapped[Optional[str]] = mapped_column(String(16))
+    grade_flag: Mapped[Optional[str]] = mapped_column(String(32))
+    score_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(6, 2))
+    gpa_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(4, 2))
+
     raw_hash: Mapped[str] = mapped_column(String(40), nullable=False)
     raw_json: Mapped[Dict[str, Any]] = mapped_column(JSONB, nullable=False)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
@@ -95,7 +104,7 @@ class AcademicGrade(Base):
     user: Mapped["AcademicUser"] = relationship(back_populates="grades")
 
     __table_args__ = (
-        UniqueConstraint("student_id", "semester", "raw_hash", name="uq_academic_grade_student_semester_hash"),
+        UniqueConstraint("student_id", "raw_hash", name="uq_academic_grade_student_raw_hash"),
         Index("ix_academic_grade_student_semester_time", "student_id", "semester", "fetched_at"),
     )
 

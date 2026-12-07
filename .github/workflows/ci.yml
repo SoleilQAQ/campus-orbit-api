@@ -12,6 +12,8 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/campus_orbit_test
       OPENWEATHER_API_KEY: dummy
+      REDIS_URL: redis://localhost:6379/0
+      UV_PYTHON: "3.14"
     steps:
       - uses: actions/checkout@v5
 
@@ -21,10 +23,13 @@ jobs:
           enable-cache: true
 
       - name: Set up Python (3.14 pinned by project)
-        run: uv python install
+        run: uv python install 3.14
 
       - name: Install deps (dev)
         run: uv sync --dev
+
+      - name: Check single Alembic head
+        run: test "$(uv run alembic heads | wc -l)" -eq 1
 
       - name: Run unit tests (no DB)
         run: uv run pytest -q -m "not integration"
@@ -49,6 +54,8 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/campus_orbit_test
       OPENWEATHER_API_KEY: dummy
+      REDIS_URL: redis://localhost:6379/0
+      UV_PYTHON: "3.14"
 
     steps:
       - uses: actions/checkout@v5
@@ -59,22 +66,17 @@ jobs:
           enable-cache: true
 
       - name: Set up Python (3.14 pinned by project)
-        run: uv python install
+        run: uv python install 3.14
 
       - name: Install deps (dev)
         run: uv sync --dev
 
       - name: Print DATABASE_URL (masked)
         run: |
-          python -c "import os; print('DATABASE_URL set:', bool(os.getenv('DATABASE_URL')))"
+          uv run python -c "import os; print('DATABASE_URL set:', bool(os.getenv('DATABASE_URL')))"
 
       - name: Apply migrations
         run: uv run alembic upgrade head
-
-      - name: Apply migrations
-        run: |
-          set -euxo pipefail
-          uv run alembic upgrade head
 
       - name: Debug DB schema (tables + alembic_version)
         run: |

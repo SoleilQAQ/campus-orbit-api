@@ -3,6 +3,7 @@
 
 .idea
 /.venv/
+__pycache__/
 
 # Python
 __pycache__/

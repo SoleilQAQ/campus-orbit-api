@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -120,7 +121,8 @@ class AcademicRepo:
         await self.redis.set(self._k_semesters(student_id), _json_dumps(payload), ex=12 * 3600)
 
     # ========= Save Grades =========
-    def _extract_grade_fields(self, row: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    @staticmethod
+    def _extract_grade_fields(row: Dict[str, Any]) -> Dict[str, Any]:
         def pick(*keys: str) -> Optional[str]:
             for k in keys:
                 v = row.get(k)
@@ -128,12 +130,30 @@ class AcademicRepo:
                     return str(v).strip()
             return None
 
+        def number(value: Optional[str]) -> Optional[float]:
+            # 解析不出（如“优”“良”）或非有限值一律 None，不猜、不默认 0。
+            if value is None:
+                return None
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                return None
+            return parsed if math.isfinite(parsed) else None
+
+        score = pick("成绩", "总评成绩", "最终成绩", "总成绩")
+        gpa = pick("绩点", "GPA")
         return {
             "course_code": pick("课程号", "课程代码", "课程编码", "课程编号"),
             "course_name": pick("课程名称", "课程名", "课程"),
             "credit": pick("学分", "课程学分"),
-            "score": pick("成绩", "总评成绩", "最终成绩", "总成绩"),
-            "gpa": pick("绩点", "GPA"),
+            "score": score,
+            "gpa": gpa,
+            "score_value": number(score),
+            "gpa_value": number(gpa),
+            "row_semester": pick("开课学期"),
+            "makeup_semester": pick("补重学期"),
+            "attempt_type": pick("考试性质"),
+            "grade_flag": pick("成绩标识"),
         }
 
     async def save_grades(self, *, student_id: str, account: str, semester: str, payload: Dict[str, Any]) -> None:
@@ -160,21 +180,19 @@ class AcademicRepo:
                         **fields,
                     )
                     .on_conflict_do_update(
-                        constraint="uq_academic_grade_student_semester_hash",
+                        constraint="uq_academic_grade_student_raw_hash",
                         set_={
                             "raw_json": r,
                             "fetched_at": utc_now(),
-                            "course_code": fields["course_code"],
-                            "course_name": fields["course_name"],
-                            "credit": fields["credit"],
-                            "score": fields["score"],
-                            "gpa": fields["gpa"],
+                            **fields,
                         },
                     )
                 )
                 await self.session.execute(stmt)
 
-        await self.redis.set(self._k_grades(student_id, semester), _json_dumps(payload), ex=6 * 3600)
+        # 空行或抓取失败的结果不得进缓存，否则会盖掉上一份有效数据。
+        if rows and payload.get("success", True):
+            await self.redis.set(self._k_grades(student_id, semester), _json_dumps(payload), ex=6 * 3600)
 
     # ========= Save Schedule =========
     async def save_schedule(self, *, student_id: str, account: str, xnxq: str, payload: Dict[str, Any]) -> None:

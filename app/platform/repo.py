@@ -1,7 +1,62 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.grade_aggregation import aggregate_grades, classify_row
+
 from .models import PlatformUser, WeatherSwitch, AiPromptTemplate, AiAnalysisHistory, AiConfig, WeatherConfig
+
+
+_LEGACY_COLUMNS = (
+    "序号",
+    "开课学期",
+    "课程编号",
+    "课程名称",
+    "成绩",
+    "成绩标识",
+    "学分",
+    "总学时",
+    "绩点",
+    "补重学期",
+    "考核方式",
+    "考试性质",
+    "课程属性",
+    "课程性质",
+    "通选课类别",
+)
+
+_KNOWN_HEADERS = ("课程编号", "课程号", "课程名称", "课程名", "成绩", "绩点", "学分")
+
+
+def _grade_raw_row(g) -> dict:
+    """把库行还原成上游中文表头行，供聚合与及格判定使用。"""
+    raw = dict(g.raw_json) if isinstance(g.raw_json, dict) else {}
+
+    # 旧解析器在缺列时按列序号存成 {"0": ..., "1": ...}；按上游表头顺序还原。
+    if raw and not any(key in raw for key in _KNOWN_HEADERS):
+        legacy = {}
+        for key, value in raw.items():
+            if isinstance(key, str) and key.isdigit():
+                index = int(key)
+                if 0 <= index < len(_LEGACY_COLUMNS):
+                    legacy[_LEGACY_COLUMNS[index]] = value
+        if legacy:
+            raw = legacy
+
+    fallbacks = (
+        ("课程编号", getattr(g, "course_code", None)),
+        ("课程名称", getattr(g, "course_name", None)),
+        ("学分", getattr(g, "credit", None)),
+        ("成绩", getattr(g, "score", None)),
+        ("绩点", getattr(g, "gpa", None)),
+        ("开课学期", getattr(g, "row_semester", None)),
+        ("补重学期", getattr(g, "makeup_semester", None)),
+        ("考试性质", getattr(g, "attempt_type", None)),
+        ("成绩标识", getattr(g, "grade_flag", None)),
+    )
+    for key, value in fallbacks:
+        if value is not None and not raw.get(key):
+            raw[key] = value
+    return raw
 
 
 class PlatformRepo:
@@ -204,42 +259,6 @@ class PlatformRepo:
             "candidates": None,
         }
 
-    def _is_passed(self, score_str: str | None) -> bool:
-        """
-        判断成绩是否及格
-        支持等级制和百分制成绩
-        
-        Args:
-            score_str: 成绩字符串
-            
-        Returns:
-            是否及格
-        """
-        if not score_str:
-            return False
-        
-        score = str(score_str).strip()
-        
-        # 处理等级制成绩 - 及格
-        passed_grades = {'优', '优秀', '良', '良好', '中', '中等', '及格', '合格', '通过'}
-        if score in passed_grades:
-            return True
-        
-        # 处理等级制成绩 - 不及格
-        failed_grades = {'不及格', '不合格', '差', '未通过', '缺考', '作弊', '取消'}
-        if score in failed_grades:
-            return False
-        
-        # 处理百分制成绩
-        try:
-            num_score = float(score)
-            return num_score >= 60
-        except (ValueError, TypeError):
-            pass
-        
-        # 无法判断时默认及格
-        return True
-
     def _parse_credit(self, credit_value) -> float:
         """
         解析学分值，支持多种格式
@@ -296,11 +315,8 @@ class PlatformRepo:
         """
         构建单个学生的详细信息（StudentDetailInfo 格式）
         
-        统计逻辑：
-        - totalCredits: 已获学分（每门课只算一次，有及格记录才算）
-        - averageGpa: 加权平均绩点
-        - totalCourses: 不重复的课程数
-        
+        统计逻辑：直接使用 aggregate_grades(caliber="max") 的 stats，无数据时为 None。
+
         Args:
             user: AcademicUser 对象
             
@@ -321,76 +337,45 @@ class PlatformRepo:
         
         # 构建成绩列表
         grades_list = []
-        
-        # 用于统计的字典：按课程名统计，每门课只计算一次
-        # {课程名: (学分, 是否有及格记录)}
-        course_stats = {}
-        
-        # 绩点统计
-        total_gpa_points = 0.0
-        valid_gpa_credits = 0.0
-        
+        raw_rows = []
+
         for g in grades:
+            raw_row = _grade_raw_row(g)
+            raw_rows.append(raw_row)
+
             # 解析学分
-            credit = self._parse_credit(g.credit)
-            if credit == 0.0 and g.raw_json:
-                raw_credit = g.raw_json.get("学分") or g.raw_json.get("课程学分")
-                if raw_credit:
-                    credit = self._parse_credit(raw_credit)
-            
+            credit = self._parse_credit(raw_row.get("学分") or g.credit)
+
             # 解析绩点
-            gpa = self._parse_gpa(g.gpa)
-            if gpa is None and g.raw_json:
-                raw_gpa = g.raw_json.get("绩点") or g.raw_json.get("GPA")
-                if raw_gpa:
-                    gpa = self._parse_gpa(raw_gpa)
-            
+            gpa = self._parse_gpa(raw_row.get("绩点") or g.gpa)
+
             # 成绩字符串
-            score_str = g.score or ""
-            if not score_str and g.raw_json:
-                score_str = g.raw_json.get("成绩") or g.raw_json.get("总评成绩") or ""
-            
-            # 判断是否及格
-            is_passed = self._is_passed(score_str)
-            
+            score_str = raw_row.get("成绩") or g.score or ""
+
+            # 及格态保持三态：无法判断时为 None，不默认及格/不及格；
+            # passReason 让前端区分缓考与未知。
+            is_passed, pass_reason = classify_row(raw_row)
+
             # 添加到成绩列表（所有记录都返回）
             grades_list.append({
-                "courseCode": g.course_code,
-                "courseName": g.course_name,
+                "courseCode": raw_row.get("课程编号") or g.course_code,
+                "courseName": raw_row.get("课程名称") or g.course_name,
                 "credit": credit,
                 "score": score_str,
                 "gpa": gpa,
                 "semester": g.semester,
                 "isPassed": is_passed,
+                "passReason": pass_reason,
             })
-            
-            # 统计课程（每门课只记录一次，有及格就标记为及格）
-            course_name = g.course_name or ""
-            if course_name:
-                if course_name not in course_stats:
-                    course_stats[course_name] = (credit, is_passed)
-                else:
-                    old_credit, old_passed = course_stats[course_name]
-                    # 如果之前没及格，现在及格了，更新状态
-                    if not old_passed and is_passed:
-                        course_stats[course_name] = (credit, True)
-            
-            # 绩点统计（所有有绩点的记录都参与）
-            if gpa is not None and credit > 0:
-                total_gpa_points += gpa * credit
-                valid_gpa_credits += credit
-        
-        # 计算已获学分（每门课只算一次，有及格记录才算）
-        earned_credits = sum(
-            credit for credit, passed in course_stats.values() if passed and credit > 0
-        )
-        
-        # 计算平均绩点
-        average_gpa = round(total_gpa_points / valid_gpa_credits, 2) if valid_gpa_credits > 0 else 0.0
-        
-        # 课程数量 = 不重复的课程数
-        total_courses = len(course_stats)
-        
+
+        stats = aggregate_grades(raw_rows, caliber="max")["stats"]
+        # 平台旧字段 totalCredits 一直表示“已获学分”；新模块的所修总学分是
+        # stats.totalCredits，直接复用会让管理端数字悄悄变大。
+        statistics = {
+            **stats,
+            "totalCredits": stats["earnedCredits"] if raw_rows else None,
+        }
+
         return {
             "student": {
                 "studentId": user.student_id,
@@ -403,11 +388,7 @@ class PlatformRepo:
                 "isRegistered": platform_user is not None,
             },
             "grades": grades_list,
-            "statistics": {
-                "totalCredits": round(earned_credits, 1),  # 已获学分
-                "averageGpa": average_gpa,
-                "totalCourses": total_courses,  # 不重复的课程数
-            },
+            "statistics": statistics,
         }
 
     # -------- 天气配置相关方法 --------

@@ -61,10 +61,11 @@ async def grades(
     service: AcademicService = Depends(get_academic_service),
     x_academic_session: str = Header(..., alias="X-Academic-Session"),
     semester: str = Query(default=""),
+    caliber: str = Query(default="max", pattern="^(max|all)$"),
     refresh: bool = Query(False),
     x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
 ):
-    return await service.grades(session_id=x_academic_session, semester=semester, request_id=x_request_id, refresh=refresh)
+    return await service.grades(session_id=x_academic_session, semester=semester, caliber=caliber, request_id=x_request_id, refresh=refresh)
 
 
 @router.get("/schedule")

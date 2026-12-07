@@ -6,6 +6,8 @@ import logging
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.grade_aggregation import aggregate_grades
+
 from .repo import PlatformRepo
 from .security import (
     hash_password,
@@ -148,185 +150,50 @@ class WeatherSwitchService:
         return ws.last_backup_json
 
 
-def _to_float(x) -> float | None:
-    """解析数值，支持字符串和数字"""
-    if x is None:
-        return None
-    if isinstance(x, (int, float)):
-        return float(x)
-    try:
-        return float(str(x).strip())
-    except Exception:
-        return None
+def _score_bucket(score: float) -> str:
+    if score >= 90:
+        return "90+"
+    if score >= 80:
+        return "80-89"
+    if score >= 70:
+        return "70-79"
+    if score >= 60:
+        return "60-69"
+    return "<60"
 
 
-def _is_passed(score_str: str | None) -> bool:
-    """
-    判断成绩是否及格
-    支持等级制和百分制成绩
-    """
-    if not score_str:
-        return False
-    
-    score = str(score_str).strip()
-    
-    # 处理等级制成绩 - 及格
-    passed_grades = {'优', '优秀', '良', '良好', '中', '中等', '及格', '合格', '通过'}
-    if score in passed_grades:
-        return True
-    
-    # 处理等级制成绩 - 不及格
-    failed_grades = {'不及格', '不合格', '差', '未通过', '缺考', '作弊', '取消'}
-    if score in failed_grades:
-        return False
-    
-    # 处理百分制成绩
-    try:
-        num_score = float(score)
-        return num_score >= 60
-    except (ValueError, TypeError):
-        pass
-    
-    # 无法判断时默认及格
-    return True
-
-
-def _basic_grade_stats(rows: list[dict]) -> dict:
-    """
-    计算成绩统计信息（参考前端 SemesterGrades 模型）
-    
-    统计逻辑：
-    - averageScore: 加权平均分 = sum(score * credit) / sum(credit)
-    - averageGpa: 加权平均绩点 = sum(gpa * credit) / sum(credit)
-    - earnedCredits: 及格课程的学分之和
-    
-    Args:
-        rows: 成绩数据列表
-        
-    Returns:
-        包含统计信息的字典
-    """
-    # 字段名映射
-    score_keys = ["成绩", "总评", "最终", "分数", "总成绩", "课程成绩"]
-    name_keys = ["课程名称", "课程", "课程名", "名称"]
-    credit_keys = ["学分", "课程学分"]
-    gpa_keys = ["绩点", "GPA"]
-
+def _analysis_stats(aggregated: dict) -> dict:
+    """聚合 stats + AI/本地分析用的明细、Top/Bottom 与分布。"""
     items = []
-    
-    # 统计变量
-    total_score_points = 0.0  # 分数 * 学分
-    total_score_credits = 0.0  # 有分数的课程学分
-    total_gpa_points = 0.0  # 绩点 * 学分
-    total_gpa_credits = 0.0  # 有绩点的课程学分
-    earned_credits = 0.0  # 及格课程学分
-    
-    for r in rows:
-        # 解析课程名
-        course = ""
-        for nk in name_keys:
-            if nk in r and r[nk]:
-                course = str(r[nk]).strip()
-                break
-        
-        # 解析成绩
-        score_str = None
-        score = None
-        for k in score_keys:
-            if k in r and r[k]:
-                score_str = str(r[k]).strip()
-                score = _to_float(r[k])
-                break
-        
-        # 解析学分
-        credit = 0.0
-        for ck in credit_keys:
-            if ck in r and r[ck]:
-                credit = _to_float(r[ck]) or 0.0
-                break
-        
-        # 解析绩点
-        gpa = None
-        for gk in gpa_keys:
-            if gk in r and r[gk]:
-                gpa = _to_float(r[gk])
-                break
-        
-        # 判断是否及格
-        is_passed = _is_passed(score_str)
-        
+    for entry in aggregated["courses"]:
+        counted = entry["counted"]
+        if counted is None:
+            continue
         items.append({
-            "course": course or "未知课程",
-            "score": score,
-            "score_str": score_str,
-            "credit": credit,
-            "gpa": gpa,
-            "isPassed": is_passed,
+            "course": entry["courseName"] or "未知课程",
+            "score": counted["scoreValue"],
+            "score_str": counted["score"],
+            "credit": entry["credit"] or 0.0,
+            "gpa": counted["gpaValue"],
+            "isPassed": counted["passed"],
+            "passReason": counted["passReason"],
         })
-        
-        # 统计加权平均分（只计算有数字成绩的课程）
-        if score is not None and credit > 0:
-            total_score_points += score * credit
-            total_score_credits += credit
-        
-        # 统计加权平均绩点（只计算有绩点的课程）
-        if gpa is not None and credit > 0:
-            total_gpa_points += gpa * credit
-            total_gpa_credits += credit
-        
-        # 统计已获学分（及格的课程）
-        if is_passed and credit > 0:
-            earned_credits += credit
 
-    if not items:
-        return {
-            "count": 0,
-            "avg": None,
-            "avgGpa": None,
-            "earnedCredits": 0,
-            "top": [],
-            "bottom": [],
-            "dist": {},
-            "items": [],
-        }
+    scored = [item for item in items if item["score"] is not None]
+    top = sorted(scored, key=lambda item: item["score"], reverse=True)[:5]
+    bottom = sorted(scored, key=lambda item: item["score"])[:5]
 
-    # 计算加权平均分
-    avg_score = round(total_score_points / total_score_credits, 2) if total_score_credits > 0 else None
-    
-    # 计算加权平均绩点
-    avg_gpa = round(total_gpa_points / total_gpa_credits, 2) if total_gpa_credits > 0 else None
-
-    # 排序（只对有数字成绩的课程排序）
-    items_with_score = [i for i in items if i["score"] is not None]
-    top = sorted(items_with_score, key=lambda x: x["score"], reverse=True)[:5]
-    bottom = sorted(items_with_score, key=lambda x: x["score"])[:5]
-
-    # 成绩分布
-    def bucket(s: float) -> str:
-        if s >= 90:
-            return "90+"
-        if s >= 80:
-            return "80-89"
-        if s >= 70:
-            return "70-79"
-        if s >= 60:
-            return "60-69"
-        return "<60"
-
-    dist = {}
-    for i in items_with_score:
-        b = bucket(i["score"])
-        dist[b] = dist.get(b, 0) + 1
+    dist: dict[str, int] = {}
+    for item in scored:
+        bucket = _score_bucket(item["score"])
+        dist[bucket] = dist.get(bucket, 0) + 1
 
     return {
-        "count": len(items),
-        "avg": avg_score,
-        "avgGpa": avg_gpa,
-        "earnedCredits": round(earned_credits, 1),
+        **aggregated["stats"],
+        "items": items,
         "top": top,
         "bottom": bottom,
         "dist": dist,
-        "items": items,
     }
 
 
@@ -480,8 +347,8 @@ class StudentService:
         grades_text = _format_grades_for_prompt(stats.get("items", []))
         
         # 获取平均分和平均绩点
-        avg_score = stats.get("avg")
-        avg_gpa = stats.get("avgGpa")
+        avg_score = stats.get("averageScore")
+        avg_gpa = stats.get("gpa")
         
         # 替换模板中的占位符
         prompt = prompt_template.format(
@@ -510,11 +377,14 @@ class StudentService:
         lines.append(f"学期：{semester or '全部'}")
         
         # 统计信息
-        avg_score = stats.get("avg")
-        avg_gpa = stats.get("avgGpa")
-        earned_credits = stats.get("earnedCredits", 0)
-        
-        lines.append(f"统计：课程数={stats.get('count')} 平均分={avg_score} 平均绩点={avg_gpa} 已获学分={earned_credits}")
+        avg_score = stats.get("averageScore")
+        avg_gpa = stats.get("gpa")
+        earned_credits = stats.get("earnedCredits")
+
+        lines.append(
+            f"统计：课程数={stats.get('courseCount')} 计入行数={stats.get('countedRowCount')}"
+            f" 平均分={avg_score} 平均绩点={avg_gpa} 已获学分={earned_credits}"
+        )
         lines.append(f"分布：{stats.get('dist')}")
         
         lines.append("Top 5：")
@@ -545,7 +415,7 @@ class StudentService:
         Returns:
             分析结果文本
         """
-        stats = _basic_grade_stats(rows)
+        stats = _analysis_stats(aggregate_grades(rows, caliber="max"))
         
         # 如果有 prompt 模板且包含占位符，尝试调用 AI
         if prompt_text and "{" in prompt_text and "}" in prompt_text:
