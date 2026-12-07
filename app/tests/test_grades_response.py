@@ -15,6 +15,7 @@ from app.api.academic import router as academic_router
 from app.services.academic_service import (
     AcademicService,
     _build_grades_response,
+    _failure_status,
     get_academic_service,
 )
 
@@ -136,10 +137,28 @@ class _FakeRepo:
     def __init__(self, cached: dict[str, Any] | None) -> None:
         self._cached = cached
 
+    async def get_cached_me(self, student_id: str) -> dict[str, Any] | None:
+        return self._cached
+
+    async def get_cached_semesters(self, student_id: str) -> dict[str, Any] | None:
+        return self._cached
+
     async def get_cached_grades(self, student_id: str, semester: str) -> dict[str, Any] | None:
         return self._cached
 
+    async def get_cached_schedule(self, student_id: str, xnxq: str) -> dict[str, Any] | None:
+        return self._cached
+
+    async def save_me(self, **kwargs: Any) -> None:
+        raise AssertionError("fallback 路径不应写库/写缓存")
+
+    async def save_semesters(self, **kwargs: Any) -> None:
+        raise AssertionError("fallback 路径不应写库/写缓存")
+
     async def save_grades(self, **kwargs: Any) -> None:
+        raise AssertionError("fallback 路径不应写库/写缓存")
+
+    async def save_schedule(self, **kwargs: Any) -> None:
         raise AssertionError("fallback 路径不应写库/写缓存")
 
 
@@ -147,11 +166,31 @@ class _FakeClient:
     def __init__(self, result: dict[str, Any]) -> None:
         self._result = result
 
+    async def fetch_me(self, *, cookies: dict[str, str], request_id: str | None = None) -> dict[str, Any]:
+        return self._result
+
+    async def fetch_semesters(
+        self,
+        *,
+        cookies: dict[str, str],
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self._result
+
     async def fetch_grades(
         self,
         *,
         cookies: dict[str, str],
         semester: str,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self._result
+
+    async def fetch_schedule(
+        self,
+        *,
+        cookies: dict[str, str],
+        xnxq: str = "",
         request_id: str | None = None,
     ) -> dict[str, Any]:
         return self._result
@@ -203,15 +242,70 @@ async def test_fallback_with_cache_does_not_overwrite_success_or_rows() -> None:
     assert "reason" not in result
 
 
+def test_failure_status_mapping() -> None:
+    assert _failure_status("SESSION_EXPIRED") == 401
+    assert _failure_status("UPSTREAM_ERROR") == 502
+    assert _failure_status("UNRECOGNIZED_PAGE") == 502
+    assert _failure_status(None) == 502
+
+
 @pytest.mark.anyio
-async def test_upstream_failure_without_cache_raises_401() -> None:
-    service = _make_service(None, _upstream_failure())
+@pytest.mark.parametrize(
+    ("reason", "status_code"),
+    [
+        ("SESSION_EXPIRED", 401),
+        ("UPSTREAM_ERROR", 502),
+        ("UNRECOGNIZED_PAGE", 502),
+    ],
+)
+async def test_upstream_failure_without_cache_uses_mapped_status(
+    reason: str, status_code: int
+) -> None:
+    upstream = _upstream_failure()
+    upstream["reason"] = reason
+    service = _make_service(None, upstream)
 
     with pytest.raises(HTTPException) as exc_info:
         await service.grades(session_id="sid", semester="", caliber="max")
 
-    assert exc_info.value.status_code == 401
-    assert exc_info.value.detail["reason"] == "UPSTREAM_ERROR"
+    assert exc_info.value.status_code == status_code
+    assert exc_info.value.detail["reason"] == reason
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("method", "cached_payload"),
+    [
+        ("semesters", {"success": True, "semesters": ["2024-2025-1"]}),
+        ("schedule", {"success": True, "courses": [{"name": "高等数学"}]}),
+    ],
+)
+async def test_other_fallbacks_do_not_expand_upstream_failure(
+    method: str, cached_payload: dict[str, Any]
+) -> None:
+    service = _make_service(cached_payload, _upstream_failure())
+
+    result = await getattr(service, method)(session_id="sid", refresh=True)
+
+    assert result["success"] is True
+    assert result["cached"] is True
+    assert result["fallback"] is True
+    assert result["fallback_reason"] == "UPSTREAM_ERROR"
+    assert "reason" not in result
+    assert "status_code" not in result
+    for key, value in cached_payload.items():
+        assert result[key] == value
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("method", ["semesters", "schedule"])
+async def test_other_upstream_failure_without_cache_is_502(method: str) -> None:
+    service = _make_service(None, _upstream_failure())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await getattr(service, method)(session_id="sid")
+
+    assert exc_info.value.status_code == 502
 
 
 class _FakeApiService:

@@ -19,6 +19,11 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _failure_status(reason: Optional[str]) -> int:
+    """只有会话过期映射 401；其余上游/页面异常映射 502，避免客户端误判重登。"""
+    return 401 if reason == "SESSION_EXPIRED" else 502
+
+
 def _build_grades_response(
     *,
     payload: Dict[str, Any],
@@ -134,8 +139,14 @@ class AcademicService:
         if not r.get("success"):
             cached = await self.repo.get_cached_me(s.username)
             if cached:
-                return {"success": True, "data": cached, "cached": True, "fallback": True, **r}
-            raise HTTPException(status_code=401, detail=r)
+                return {
+                    "success": True,
+                    "data": cached,
+                    "cached": True,
+                    "fallback": True,
+                    "fallback_reason": r.get("reason"),
+                }
+            raise HTTPException(status_code=_failure_status(r.get("reason")), detail=r)
 
         try:
             await self.repo.save_me(student_id=s.username, account=s.username, me_data=r["data"])
@@ -158,8 +169,14 @@ class AcademicService:
         if not r.get("success"):
             cached = await self.repo.get_cached_semesters(s.username)
             if cached:
-                return {"success": True, **cached, "cached": True, "fallback": True, **r}
-            raise HTTPException(status_code=401, detail=r)
+                return {
+                    **cached,
+                    "success": True,
+                    "cached": True,
+                    "fallback": True,
+                    "fallback_reason": r.get("reason"),
+                }
+            raise HTTPException(status_code=_failure_status(r.get("reason")), detail=r)
 
         try:
             await self.repo.save_semesters(student_id=s.username, account=s.username, payload=r)
@@ -195,7 +212,7 @@ class AcademicService:
                     fallback=True,
                     fallback_reason=r.get("reason"),
                 )
-            raise HTTPException(status_code=401, detail=r)
+            raise HTTPException(status_code=_failure_status(r.get("reason")), detail=r)
 
         try:
             await self.repo.save_grades(student_id=s.username, account=s.username, semester=semester, payload=r)
@@ -223,8 +240,14 @@ class AcademicService:
         if not r.get("success"):
             cached = await self.repo.get_cached_schedule(s.username, xnxq)
             if cached:
-                return {"success": True, **cached, "cached": True, "fallback": True, **r}
-            raise HTTPException(status_code=401, detail=r)
+                return {
+                    **cached,
+                    "success": True,
+                    "cached": True,
+                    "fallback": True,
+                    "fallback_reason": r.get("reason"),
+                }
+            raise HTTPException(status_code=_failure_status(r.get("reason")), detail=r)
 
         try:
             await self.repo.save_schedule(student_id=s.username, account=s.username, xnxq=xnxq, payload=r)
