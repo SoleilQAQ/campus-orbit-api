@@ -7,6 +7,7 @@ from asgi_lifespan import LifespanManager
 
 from app.main import app
 from app.db.session import AsyncSessionLocal, get_session
+from app.platform.db_compat import get_db
 
 
 async def _override_get_session():
@@ -31,8 +32,10 @@ async def client():
     - 覆盖 get_session，避免多个请求/协程复用同一个 Session
     - 仍然使用原来的 ASGITransport 写法
     """
-    # 覆盖 FastAPI 中的 DB 依赖
+    # 覆盖 FastAPI 中的 DB 依赖；platform 路由用的是 db_compat.get_db，
+    # 它是 get_session 的包装，只覆盖 get_session 不会生效。
     app.dependency_overrides[get_session] = _override_get_session
+    app.dependency_overrides[get_db] = _override_get_session
 
     async with LifespanManager(app):
         transport = httpx.ASGITransport(app=app)

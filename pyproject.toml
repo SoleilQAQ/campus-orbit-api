@@ -2,7 +2,7 @@
 name = "campus-orbit-api"
 version = "0.1.0"
 description = "Add your description here"
-requires-python = ">=3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "alembic>=1.17.2",
     "asgi-lifespan>=2.1.0",

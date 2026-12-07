@@ -242,6 +242,41 @@ async def test_fallback_with_cache_does_not_overwrite_success_or_rows() -> None:
     assert "reason" not in result
 
 
+def test_grades_response_key_contract() -> None:
+    result = _build_grades_response(
+        payload=_payload([]),
+        caliber="max",
+        semester="2024-2025-1",
+        cached=False,
+    )
+
+    assert set(result) == {
+        "success",
+        "caliber",
+        "semester",
+        "headers",
+        "rows",
+        "html_sample",
+        "row_count",
+        "malformed_rows",
+        "legacyRowsCaliber",
+        "courses",
+        "stats",
+        "cached",
+        "fallback",
+    }
+    assert set(result["stats"]) == {
+        "caliber",
+        "courseCount",
+        "countedRowCount",
+        "totalCredits",
+        "earnedCredits",
+        "gpa",
+        "averageScore",
+        "unresolved",
+    }
+
+
 def test_failure_status_mapping() -> None:
     assert _failure_status("SESSION_EXPIRED") == 401
     assert _failure_status("UPSTREAM_ERROR") == 502
