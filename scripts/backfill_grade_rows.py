@@ -4,7 +4,11 @@
 默认只读（dry-run）：扫描、抽取、按 (student_id, raw_hash) 找出重复，打印对账报告。
 --execute 才写库，且必须再给 --yes。
 
-本脚本不负责添加列或改约束；需先执行 Alembic 迁移。
+本脚本不负责添加列或改约束。上线顺序：
+    1) alembic upgrade b7c8d9e0f1a2                  # 只加列
+    2) python scripts/backfill_grade_rows.py --execute --yes   # 去重 + 回填
+    3) alembic upgrade c8d9e0f1a2b3                  # 建唯一约束
+空库（无历史重复）可直接 alembic upgrade head。
 """
 from __future__ import annotations
 
