@@ -284,7 +284,7 @@ class AcademicClient:
 
         ths = table.select("tr th")
         headers = [(th.get_text() or "").strip() for th in ths if (th.get_text() or "").strip()]
-        if not headers:
+        if not headers or "课程名称" not in headers or "成绩" not in headers:
             return _failure("UNRECOGNIZED_PAGE")
 
         rows: list[dict[str, str]] = []
@@ -301,6 +301,11 @@ class AcademicClient:
                 for index, header in enumerate(headers)
             }
             rows.append(row)
+
+        if not rows:
+            # 0 行不能被当成「成功但为空」：空响应不得覆盖上一份有效缓存。
+            # malformed_rows 只描述「部分行坏」，不适用于整页空的情况。
+            return _failure("EMPTY_RESULT")
 
         return {
             "success": True,

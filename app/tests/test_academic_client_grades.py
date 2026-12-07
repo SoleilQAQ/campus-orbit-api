@@ -191,7 +191,7 @@ async def test_grades_page_without_datalist_is_unrecognized(
 
 
 @pytest.mark.anyio
-async def test_grades_empty_semester_is_success_with_zero_rows(
+async def test_grades_zero_rows_is_empty_result_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = AcademicClient()
@@ -199,11 +199,33 @@ async def test_grades_empty_semester_is_success_with_zero_rows(
 
     result = await client.fetch_grades(cookies={}, semester="")
 
-    assert result["success"] is True
-    assert result["headers"] == HEADERS
+    # 0 行不能当「成功但为空」，否则会写进缓存盖掉上一份有效数据。
+    assert result["success"] is False
+    assert result["reason"] == "EMPTY_RESULT"
     assert result["rows"] == []
+    assert result["headers"] == []
     assert result["row_count"] == 0
     assert result["malformed_rows"] == 0
+
+
+@pytest.mark.anyio
+async def test_grades_missing_required_headers_are_unrecognized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = AcademicClient()
+    headers = ["序号", "开课学期"]
+    _patch_fetch_html(
+        monkeypatch,
+        client,
+        html=_table_html(headers, [["1", "2024-2025-1"]]),
+    )
+
+    result = await client.fetch_grades(cookies={}, semester="")
+
+    assert result["success"] is False
+    assert result["reason"] == "UNRECOGNIZED_PAGE"
+    assert result["rows"] == []
+    assert result["headers"] == []
 
 
 @pytest.mark.anyio
