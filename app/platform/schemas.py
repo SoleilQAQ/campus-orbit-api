@@ -14,6 +14,9 @@ class LoginReq(BaseModel):
     password: str = Field(..., min_length=1)
 
 
+class RefreshTokenReq(BaseModel):
+    refreshToken: str = Field(..., min_length=1)
+
 
 class TokenData(BaseModel):
     """登录成功后返回的 token 数据"""

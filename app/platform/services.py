@@ -18,7 +18,7 @@ from .security import (
 )
 from .redis_client import get_redis, redis_set_json, redis_get_json
 from .settings import platform_settings
-from .models import AiAnalysisHistory
+from .models import AiAnalysisHistory, PlatformUser
 
 # 这里复用你已有的教务 service（你项目里已有 semesters/grades/me/schedule 接口就更好）
 # 如果你的路径不叫 app.services.academic_service，改下面导入即可
@@ -67,6 +67,47 @@ class AuthService:
                 "expires": expires_ms,
             },
         }
+
+    async def _issue_tokens(self, user: PlatformUser) -> dict:
+        """为已存在且启用的平台用户签发 access/refresh token。"""
+        access = create_access_token(subject=str(user.id), role=user.role)
+        refresh = create_refresh_token()
+        redis = await get_redis()
+        await redis.set(
+            f"auth:refresh:{refresh}",
+            str(user.id),
+            ex=int(timedelta(days=platform_settings.refresh_token_days).total_seconds()),
+        )
+
+        expires_at = datetime.now(timezone.utc) + timedelta(
+            minutes=platform_settings.access_token_minutes
+        )
+        return {
+            "username": user.username,
+            "roles": [user.role],
+            "accessToken": access,
+            "refreshToken": refresh,
+            "expires": int(expires_at.timestamp() * 1000),
+        }
+
+    async def refresh_access_token(self, refresh_token: str) -> dict | None:
+        """消费旧 refresh token 并轮换出一组新 token。"""
+        if not refresh_token:
+            return None
+
+        redis = await get_redis()
+        user_id = await redis.getdel(f"auth:refresh:{refresh_token}")
+        if not user_id:
+            return None
+
+        try:
+            user = await self.db.get(PlatformUser, uuid.UUID(str(user_id)))
+        except (ValueError, TypeError):
+            return None
+        if not user or not user.is_enabled:
+            return None
+
+        return await self._issue_tokens(user)
 
     async def login_student(self, username: str, password: str) -> dict:
         # username 推荐直接学号
@@ -252,12 +293,24 @@ class StudentService:
         data = await acad.semesters(session_id=sess, request_id=None)
         return {"ok": bool(data.get("success")), "data": data}
 
-    async def get_grades(self, semester: str) -> dict:
+    async def get_grades(
+        self,
+        semester: str = "",
+        *,
+        caliber: str = "max",
+        refresh: bool = False,
+    ) -> dict:
         sess = await self._get_acad_session_id()
         if not sess:
             return {"ok": False, "msg": "教务会话已过期，请重新登录"}
         acad = AcademicService(self.db)
-        data = await acad.grades(session_id=sess, semester=semester, request_id=None)
+        data = await acad.grades(
+            session_id=sess,
+            semester=semester,
+            caliber=caliber,
+            request_id=None,
+            refresh=refresh,
+        )
         return {"ok": bool(data.get("success")), "data": data}
 
     async def get_schedule(self, xnxq: str = "") -> dict:

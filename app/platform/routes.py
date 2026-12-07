@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .db_compat import get_db
 from .schemas import (
-    R, LoginReq, LoginResp, ToggleReq, WeatherBackupSetReq, AnalyzeReq, AiConfigReq,
+    R, LoginReq, LoginResp, RefreshTokenReq, ToggleReq, WeatherBackupSetReq, AnalyzeReq, AiConfigReq,
     WeatherConfigReq, WeatherTestReq, WeatherMappedData, WeatherTestResult
 )
 from .repo import PlatformRepo
@@ -26,6 +26,16 @@ async def login(req: LoginReq, db: AsyncSession = Depends(get_db)):
         return LoginResp(success=False, data=None, message=res["msg"])
 
     return LoginResp(success=True, data=res["data"], message="")
+
+
+@router.post("/auth/refresh", response_model=LoginResp)
+async def refresh_token(req: RefreshTokenReq, db: AsyncSession = Depends(get_db)):
+    """轮换 refresh token，旧 token 成功使用后立即失效。"""
+    svc = AuthService(db)
+    data = await svc.refresh_access_token(req.refreshToken)
+    if data is None:
+        return LoginResp(success=False, data=None, message="refresh token 无效或已过期")
+    return LoginResp(success=True, data=data, message="")
 
 
 @router.get("/auth/me")
@@ -418,9 +428,15 @@ async def student_semesters(db: AsyncSession = Depends(get_db), u=Depends(requir
 
 
 @router.get("/student/grades")
-async def student_grades(semester: str = "", db: AsyncSession = Depends(get_db), u=Depends(require_role("student"))):
+async def student_grades(
+    semester: str = "",
+    caliber: str = Query(default="max", pattern="^(max|all)$"),
+    refresh: bool = False,
+    db: AsyncSession = Depends(get_db),
+    u=Depends(require_role("student")),
+):
     svc = StudentService(db, u.id)
-    res = await svc.get_grades(semester)
+    res = await svc.get_grades(semester, caliber=caliber, refresh=refresh)
     if not res["ok"]:
         return R(success=False, data=None, message=res["msg"])
     return R(success=True, data=res["data"])
@@ -520,7 +536,7 @@ async def student_ai_analyze(req: AnalyzeReq, db: AsyncSession = Depends(get_db)
                 pass
 
     svc = StudentService(db, u.id)
-    grades = await svc.get_grades(req.semester)
+    grades = await svc.get_grades(req.semester, caliber="max")
     if not grades["ok"]:
         return R(success=False, data=None, message=grades["msg"])
 
