@@ -28,7 +28,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-__all__ = ["CALIBERS", "GradeRow", "aggregate_grades", "normalize_row"]
+__all__ = ["CALIBERS", "GradeRow", "aggregate_grades", "classify_row", "normalize_row"]
 
 CALIBERS = ("max", "all")
 
@@ -144,6 +144,15 @@ def _classify(row: GradeRow) -> tuple[bool | None, str | None]:
     if row.gpa_value is not None:
         return row.gpa_value > 0.0, None
     return None, "unknown"
+
+
+def classify_row(row: GradeRow | Mapping[str, Any]) -> tuple[bool | None, str | None]:
+    """公开的单行及格态判定：``(passed, passReason)``。
+
+    无法判断时返回 ``(None, "unknown")``，不默认及格。
+    """
+    grade_row = row if isinstance(row, GradeRow) else normalize_row(row)
+    return _classify(grade_row)
 
 
 def _effective_score(row: GradeRow) -> float | None:
