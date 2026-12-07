@@ -3,7 +3,7 @@ from typing import Any, Dict, Optional
 import secrets
 import asyncio
 
-from jose import jwt
+import jwt
 import hashlib
 from passlib.context import CryptContext
 
