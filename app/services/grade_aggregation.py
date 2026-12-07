@@ -15,7 +15,9 @@
 - 平均学分绩点 = ``Σ(绩点 * 学分) / Σ学分``（学分加权）；
 - 平均成绩 = ``Σ分数 / 计入行数``（按行算术平均，不按学分加权）；
 - 缺考与缓考原始 ``成绩="0"``、``绩点="0"``、学分正常，两者都计入上述三个量；
-- 判定态绝不默认及格：无法识别的成绩一律 ``passed=None`` / ``passReason="unknown"``。
+- 判定态绝不默认及格：无法识别的成绩一律 ``passed=None`` / ``passReason="unknown"``；
+- ``unresolved`` 在两种口径下都列出无法判定（``unknown``）的行；max 还列出整组尝试
+  皆缺考/缓考的组。``unresolved`` 不等于「未计入分母」：all 下这些行仍计入三个量。
 
 纯函数：不 import DB / Redis / HTTP / FastAPI。
 """
@@ -116,19 +118,26 @@ def normalize_row(raw: Mapping[str, Any]) -> GradeRow:
     )
 
 
-def _marker_text(row: GradeRow) -> str:
-    """收集可能携带「缺考 / 缓考」标识的文本（含原始行，兼容未知列名）。"""
-    parts = [row.grade_flag, row.attempt_type, row.score_raw, row.gpa_raw]
-    parts.extend(str(value) for value in row.raw.values() if value is not None)
-    return " ".join(part for part in parts if part)
-
-
 def _classify(row: GradeRow) -> tuple[bool | None, str | None]:
-    """判定 (passed, passReason)。任何无法识别的情况都不默认及格。"""
-    marker_text = _marker_text(row)
-    if _ABSENT_MARK in marker_text:
+    """判定 (passed, passReason)。
+
+    - ``成绩标识`` 精确等于「缺考 / 缓考」→ 直接判定；
+    - ``成绩标识`` 非空但不认识（作弊、免修、取消等）→ unknown，不扫描其它字段；
+    - ``成绩标识`` 为空 → 只有「成绩」列整串等于「缺考 / 缓考」才认，
+      否则继续按分数 / 绩点判定。
+    永远不做子串扫描，课程名里的「缓考申请」不会误伤。
+    """
+    flag = (row.grade_flag or "").strip()
+    if flag:
+        if flag == _ABSENT_MARK:
+            return False, "absent"
+        if flag == _DEFERRED_MARK:
+            return None, "deferred"
+        return None, "unknown"
+    score = (row.score_raw or "").strip()
+    if score == _ABSENT_MARK:
         return False, "absent"
-    if _DEFERRED_MARK in marker_text:
+    if score == _DEFERRED_MARK:
         return None, "deferred"
     if row.score_value is not None:
         return row.score_value >= _PASS_SCORE, None
@@ -180,13 +189,26 @@ def _row_payload(
         "makeup_semester": row.makeup_semester,
         "attempt_type": row.attempt_type,
         "grade_flag": row.grade_flag,
-        "raw": row.raw,
         # 输入行位置，仅作稳定标识（用于两次渲染顺序一致），不代表时序。
         "rowOrdinal": attempt.ordinal,
         "countedInDenominator": counted_in_denominator,
         "passed": attempt.passed,
         "passReason": attempt.pass_reason,
     }
+
+
+def _add_unresolved(
+    unresolved: list[dict[str, Any]],
+    seen_ordinals: set[int],
+    payloads: Sequence[dict[str, Any]],
+) -> None:
+    """按 rowOrdinal 去重后追加到 unresolved；payload 结构与 attempts 相同。"""
+    for payload in payloads:
+        ordinal = payload["rowOrdinal"]
+        if ordinal in seen_ordinals:
+            continue
+        seen_ordinals.add(ordinal)
+        unresolved.append(payload)
 
 
 def _pick_best(indices: Sequence[int], attempts: Sequence[_Attempt]) -> int:
@@ -219,7 +241,8 @@ def _stats(
     course_count: int,
     unresolved: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    # 所修总学分：计入行 Σ学分。无任何学分信息时三个量一律 None，不给 0.0。
+    # 所修总学分：计入行 Σ学分。无任何学分信息时 totalCredits / gpa 给 None，
+    # 不给 0.0；averageScore 只依赖分数与行数，不受学分信息缺失影响。
     known_credits = [
         attempt.row.credit
         for attempt in counted_attempts
@@ -241,15 +264,13 @@ def _stats(
         if weight_sum > 0:
             gpa = weighted_sum / weight_sum
 
-    average_score: float | None = None
-    if has_credit_info:
-        scores = [
-            score
-            for attempt in counted_attempts
-            if (score := _effective_score(attempt.row)) is not None
-        ]
-        if scores:
-            average_score = sum(scores) / len(scores)
+    # 平均成绩 = Σ分数 / 计入行数，分母是行数不是学分，因此不受学分缺失影响。
+    scores = [
+        score
+        for attempt in counted_attempts
+        if (score := _effective_score(attempt.row)) is not None
+    ]
+    average_score: float | None = sum(scores) / len(scores) if scores else None
 
     # 已获学分：counted 行中 passed is True 的课，按课去重。
     earned_credits = 0.0
@@ -265,6 +286,8 @@ def _stats(
         if attempt.row.credit is not None:
             earned_credits += attempt.row.credit
 
+    # courseCount 始终是不同课程数（max / all 相同）；all 下 courses 按行展开，
+    # len(courses) == countedRowCount，客户端不得把 courses.length 当门数。
     return {
         "caliber": caliber,
         "courseCount": course_count,
@@ -284,7 +307,14 @@ def aggregate_grades(
 ) -> dict[str, Any]:
     """按 ``caliber`` 聚合成绩行。
 
-    ``attempts`` 一律按输入行序原样保留，不重排；每行带 ``rowOrdinal``（输入位置）。
+    - ``attempts`` 一律按输入行序原样保留、不重排；每行带 ``rowOrdinal``（输入位置，
+      仅作稳定标识，不代表时序）。
+    - ``max``：一门课一个 course 条目，``attempts`` 为该编号的全量尝试。
+    - ``all``：一条修读行一个 course 条目，``attempts`` 只含该行自身，因此
+      ``len(courses) == countedRowCount``（如 104 / 83），而 ``stats.courseCount``
+      仍是不同课程数（如 67）——客户端不得拿 ``courses.length`` 当门数。
+    - ``stats.unresolved`` 在两种口径下都列出 ``unknown`` 行，max 还列出整组尝试
+      皆缺考 / 缓考的组；它不是「未计入分母」的同义词（all 下 unknown 行仍计入）。
     """
     if caliber not in CALIBERS:
         raise ValueError(f"caliber 必须是 {CALIBERS} 之一，收到 {caliber!r}")
@@ -323,6 +353,7 @@ def aggregate_grades(
     courses: list[dict[str, Any]] = []
     counted_attempts: list[_Attempt] = []
     unresolved: list[dict[str, Any]] = []
+    unresolved_ordinals: set[int] = set()
     # courseCount 始终表示不同课程数（按编号分组；编号缺失的行各自算一门），
     # 不随口径变化；countedRowCount 才随口径变化。
     course_count = 0
@@ -338,6 +369,10 @@ def aggregate_grades(
         for attempt in attempts:
             payload = _row_payload(attempt, counted_in_denominator=True)
             counted_attempts.append(attempt)
+            # unresolved 只表示「无法判定」，与是否计入分母无关：
+            # all 下 unknown 行仍计入三个量（countedInDenominator=True）。
+            if attempt.pass_reason == "unknown":
+                _add_unresolved(unresolved, unresolved_ordinals, [payload])
             courses.append(
                 {
                     "courseCode": attempt.row.course_code,
@@ -362,7 +397,8 @@ def aggregate_grades(
                     _row_payload(attempts[index], counted_in_denominator=False)
                     for index in indices
                 ]
-                unresolved.extend(payloads)
+                # 整组皆缺考/缓考：max 下无法选出计入行，全部进 unresolved 且不计入分母。
+                _add_unresolved(unresolved, unresolved_ordinals, payloads)
                 courses.append(
                     {
                         "courseCode": attempts[indices[0]].row.course_code,
@@ -385,6 +421,17 @@ def aggregate_grades(
                 )
                 for index in indices
             ]
+            # 未知判定态的行在 max 下也要列出；它们是否计入分母取决于是否被选中，
+            # 与 unresolved 本身无关。
+            _add_unresolved(
+                unresolved,
+                unresolved_ordinals,
+                [
+                    payloads[position]
+                    for position, index in enumerate(indices)
+                    if attempts[index].pass_reason == "unknown"
+                ],
+            )
             counted_payload = payloads[indices.index(counted_index)]
             courses.append(
                 {

@@ -83,6 +83,7 @@ def test_case1_same_code_takes_highest_and_all_counts_every_row() -> None:
     assert entry["credit"] == 3.0
     counted = entry["counted"]
     assert counted is not None
+    assert "raw" not in counted
     assert counted["score_value"] == 71.0
     assert counted["gpa_value"] == pytest.approx(2.1)
     assert counted["credit"] == 3.0
@@ -282,6 +283,12 @@ def test_case6_all_attempts_absent_or_deferred_are_unresolved_in_max() -> None:
     assert all(row["countedInDenominator"] is False for row in unresolved)
     assert all(row["passReason"] in ("absent", "deferred") for row in unresolved)
 
+    # all 口径下缺考/缓考已被判定，不再进 unresolved，且仍计入三个量。
+    all_result = aggregate_grades(rows, caliber="all")
+    assert all_result["stats"]["countedRowCount"] == 5
+    assert all_result["stats"]["unresolved"] == []
+    assert all(entry["counted"]["countedInDenominator"] is True for entry in all_result["courses"])
+
 
 def test_case7_empty_or_unrecognized_scores_are_unknown_never_passed() -> None:
     rows = [
@@ -304,14 +311,72 @@ def test_case7_empty_or_unrecognized_scores_are_unknown_never_passed() -> None:
     assert stats["gpa"] is None
     assert stats["averageScore"] is None
     assert stats["earnedCredits"] == 0.0
+    # unresolved 在 all 下也要列出 unknown 行；它们仍然计入三个量。
+    assert {row["rowOrdinal"] for row in stats["unresolved"]} == {0, 1, 2}
+    assert all(row["countedInDenominator"] is True for row in stats["unresolved"])
+    attempts_by_ordinal = {
+        entry["attempts"][0]["rowOrdinal"]: entry["attempts"][0]
+        for entry in all_result["courses"]
+    }
+    for row in stats["unresolved"]:
+        assert "raw" not in row
+        assert row == attempts_by_ordinal[row["rowOrdinal"]]
 
     max_result = aggregate_grades(rows, caliber="max")
     assert all(entry["counted"] is not None for entry in max_result["courses"])
     assert all(entry["counted"]["passReason"] == "unknown" for entry in max_result["courses"])
     assert max_result["stats"]["earnedCredits"] == 0.0
+    assert {row["rowOrdinal"] for row in max_result["stats"]["unresolved"]} == {0, 1, 2}
+    assert all(
+        row["countedInDenominator"] is True
+        for row in max_result["stats"]["unresolved"]
+    )
 
 
-def test_case8_empty_and_no_credit_inputs_give_none_not_zero() -> None:
+def test_course_name_with_deferred_substring_does_not_change_verdict() -> None:
+    rows = [_row("REG1", "缓考申请流程", "2", "80", "3.0")]
+    for caliber in CALIBERS:
+        result = aggregate_grades(rows, caliber=caliber)
+        [entry] = _entries(result, "REG1")
+        counted = entry["counted"]
+        assert counted is not None
+        assert counted["passed"] is True
+        assert counted["passReason"] is None
+        assert result["stats"]["unresolved"] == []
+
+
+def test_unrecognized_grade_flag_is_unknown_in_both_calibers() -> None:
+    rows = [_row("BAD1", "某课", "2", "0", "0", flag="作弊")]
+    for caliber in CALIBERS:
+        result = aggregate_grades(rows, caliber=caliber)
+        [entry] = _entries(result, "BAD1")
+        counted = entry["counted"]
+        assert counted is not None
+        assert counted["score_value"] == 0.0
+        assert counted["passed"] is None
+        assert counted["passReason"] == "unknown"
+        assert counted["countedInDenominator"] is True
+        unresolved = result["stats"]["unresolved"]
+        assert len(unresolved) == 1
+        assert unresolved[0]["rowOrdinal"] == 0
+        assert unresolved[0]["passReason"] == "unknown"
+
+
+def test_score_column_exact_marker_without_grade_flag() -> None:
+    rows = [
+        _row("M1", "缺考在成绩列", "2", "缺考", ""),
+        _row("M2", "缓考在成绩列", "2", "缓考", ""),
+    ]
+    result = aggregate_grades(rows, caliber="all")
+    counted = {entry["courseCode"]: entry["counted"] for entry in result["courses"]}
+    assert counted["M1"]["passed"] is False
+    assert counted["M1"]["passReason"] == "absent"
+    assert counted["M2"]["passed"] is None
+    assert counted["M2"]["passReason"] == "deferred"
+    assert result["stats"]["unresolved"] == []
+
+
+def test_case8a_empty_input_gives_none_not_zero() -> None:
     for caliber in CALIBERS:
         result = aggregate_grades([], caliber=caliber)
         assert result["courses"] == []
@@ -324,6 +389,8 @@ def test_case8_empty_and_no_credit_inputs_give_none_not_zero() -> None:
         assert stats["unresolved"] == []
         assert stats["earnedCredits"] == 0.0
 
+
+def test_case8b_no_credit_still_averages_by_rows() -> None:
     no_credit_rows = [
         _row("N1", "无学分课一", "", "80", "3.0"),
         _row("N2", "无学分课二", "N/A", "90", "4.0"),
@@ -334,7 +401,8 @@ def test_case8_empty_and_no_credit_inputs_give_none_not_zero() -> None:
         assert stats["countedRowCount"] == 2
         assert stats["totalCredits"] is None
         assert stats["gpa"] is None
-        assert stats["averageScore"] is None
+        # 平均成绩的分母是计入行数，与学分无关。
+        assert stats["averageScore"] == pytest.approx((80 + 90) / 2)
         assert stats["earnedCredits"] == 0.0
 
 
@@ -344,12 +412,17 @@ def test_case8_empty_and_no_credit_inputs_give_none_not_zero() -> None:
 
 
 def _ref_classify(row: GradeRow) -> tuple[bool | None, str | None]:
-    parts = [row.grade_flag, row.attempt_type, row.score_raw, row.gpa_raw]
-    parts.extend(str(value) for value in row.raw.values() if value is not None)
-    text = " ".join(part for part in parts if part)
-    if "缺考" in text:
+    flag = (row.grade_flag or "").strip()
+    if flag:
+        if flag == "缺考":
+            return False, "absent"
+        if flag == "缓考":
+            return None, "deferred"
+        return None, "unknown"
+    score = (row.score_raw or "").strip()
+    if score == "缺考":
         return False, "absent"
-    if "缓考" in text:
+    if score == "缓考":
         return None, "deferred"
     if row.score_value is not None:
         return row.score_value >= 60.0, None
@@ -382,6 +455,7 @@ def _reference_aggregate(rows: list[Mapping[str, Any]], *, caliber: str) -> dict
             for index, (row, _, _) in enumerate(states)
         }
         course_count = len(keys)
+        unresolved_count = sum(1 for _, _, reason in states if reason == "unknown")
     else:
         order: list[Any] = []
         groups: dict[Any, list[int]] = {}
@@ -398,6 +472,9 @@ def _reference_aggregate(rows: list[Mapping[str, Any]], *, caliber: str) -> dict
             if all(states[index][2] in ("absent", "deferred") for index in indices):
                 unresolved_count += len(indices)
                 continue
+            unresolved_count += sum(
+                1 for index in indices if states[index][2] == "unknown"
+            )
             eligible = [
                 index
                 for index in indices
@@ -438,15 +515,12 @@ def _reference_aggregate(rows: list[Mapping[str, Any]], *, caliber: str) -> dict
         if weight > 0:
             gpa = weighted / weight
 
-    average_score = None
-    if has_credit_info:
-        scores = [
-            score
-            for row, _, _ in counted
-            if (score := _ref_effective_score(row)) is not None
-        ]
-        if scores:
-            average_score = sum(scores) / len(scores)
+    scores = [
+        score
+        for row, _, _ in counted
+        if (score := _ref_effective_score(row)) is not None
+    ]
+    average_score = sum(scores) / len(scores) if scores else None
 
     earned_credits = 0.0
     seen_codes: set[str] = set()
@@ -536,6 +610,7 @@ def test_case9_differential_against_naive_reference(caliber: str) -> None:
         else:
             assert stats[key] == pytest.approx(expected, abs=1e-9), key
 
+    assert len(stats["unresolved"]) == reference["unresolvedCount"]
     if caliber == "max":
         counted_ordinals = sorted(
             entry["counted"]["rowOrdinal"]
@@ -543,7 +618,6 @@ def test_case9_differential_against_naive_reference(caliber: str) -> None:
             if entry["counted"] is not None
         )
         assert counted_ordinals == reference["countedOrdinals"]
-        assert len(stats["unresolved"]) == reference["unresolvedCount"]
 
     for entry in result["courses"]:
         ordinals = [attempt["rowOrdinal"] for attempt in entry["attempts"]]
@@ -563,7 +637,7 @@ def test_case10_max_derived_from_full_set_matches_direct_max() -> None:
     direct = aggregate_grades(rows, caliber="max")
 
     max_rows = [
-        entry["counted"]["raw"]
+        rows[entry["counted"]["rowOrdinal"]]
         for entry in direct["courses"]
         if entry["counted"] is not None
     ]
@@ -622,7 +696,9 @@ def test_case11_12_real_account_fixture(filename: str, caliber: str) -> None:
 
     assert len(result["courses"]) == expected_rows
     if caliber == "all":
-        # all 口径：一条修读行一个条目，attempts 只含自身。
+        # all 口径：一条修读行一个条目，attempts 只含自身；
+        # len(courses) == countedRowCount，不等于 courseCount（门数）。
+        assert len(result["courses"]) == stats["countedRowCount"]
         assert all(entry["attemptCount"] == 1 and len(entry["attempts"]) == 1 for entry in result["courses"])
     else:
         # max 口径：一门课一个条目，attempts 为该编号全量尝试。
