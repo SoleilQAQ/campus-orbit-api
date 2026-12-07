@@ -4,4 +4,9 @@
 .idea
 /.venv/
 
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
  test_main.http
