@@ -21,15 +21,42 @@ from app.services.academic_service import (
 
 FIXTURES = Path(__file__).with_name("fixtures")
 
-# (countedRowCount, totalCredits, averageScore, gpa)
-EXPECTATIONS: dict[str, dict[str, tuple[int, float, float, float]]] = {
+EXPECTATIONS: dict[str, dict[str, dict[str, float]]] = {
     "grades_account1_all.json": {
-        "all": (104, 239.5, 55.6635, 1.2708),
-        "max": (67, 145.5, 71.7015, 1.9852),
+        "all": {
+            "courseCount": 72,
+            "countedRowCount": 104,
+            "totalCredits": 239.5,
+            "earnedCredits": 122.5,
+            "averageScore": 55.6635,
+            "gpa": 1.2708,
+        },
+        "max": {
+            "courseCount": 72,
+            "countedRowCount": 72,
+            "totalCredits": 149.5,
+            "earnedCredits": 122.5,
+            "averageScore": 72.9028,
+            "gpa": 2.0358,
+        },
     },
     "grades_account2_all.json": {
-        "all": (83, 181.5, 70.8554, 2.33),
-        "max": (67, 145.5, 80.0896, 2.8172),
+        "all": {
+            "courseCount": 72,
+            "countedRowCount": 83,
+            "totalCredits": 181.5,
+            "earnedCredits": 149.5,
+            "averageScore": 70.8554,
+            "gpa": 2.33,
+        },
+        "max": {
+            "courseCount": 72,
+            "countedRowCount": 72,
+            "totalCredits": 149.5,
+            "earnedCredits": 149.5,
+            "averageScore": 80.2917,
+            "gpa": 2.8288,
+        },
     },
 }
 
@@ -62,7 +89,7 @@ def test_build_grades_response_from_real_fixture(filename: str, caliber: str) ->
         cached=False,
     )
 
-    expected_rows, expected_credits, expected_average, expected_gpa = EXPECTATIONS[filename][caliber]
+    expected = EXPECTATIONS[filename][caliber]
     stats = result["stats"]
     assert result["success"] is True
     assert result["caliber"] == caliber
@@ -73,12 +100,15 @@ def test_build_grades_response_from_real_fixture(filename: str, caliber: str) ->
     assert result["row_count"] == len(rows)
     assert result["malformed_rows"] == 0
     assert result["legacyRowsCaliber"] == "all"
-    assert stats["courseCount"] == 67
-    assert stats["countedRowCount"] == expected_rows
-    assert stats["totalCredits"] == expected_credits
-    assert abs(stats["averageScore"] - expected_average) < 0.01
-    assert abs(stats["gpa"] - expected_gpa) < 0.01
-    assert len(result["courses"]) == expected_rows
+    assert stats["courseCount"] == expected["courseCount"]
+    assert stats["countedRowCount"] == expected["countedRowCount"]
+    assert stats["totalCredits"] == expected["totalCredits"]
+    assert stats["earnedCredits"] == expected["earnedCredits"]
+    assert abs(stats["averageScore"] - expected["averageScore"]) < 0.01
+    assert abs(stats["gpa"] - expected["gpa"]) < 0.01
+    assert len(result["courses"]) == (
+        stats["courseCount"] if caliber == "max" else stats["countedRowCount"]
+    )
     assert result["cached"] is False
     assert result["fallback"] is False
     assert "fallback_reason" not in result
@@ -97,7 +127,7 @@ def test_rows_and_headers_are_identical_across_calibers() -> None:
     assert json.dumps(max_response["rows"], ensure_ascii=False, sort_keys=True) == json.dumps(
         all_response["rows"], ensure_ascii=False, sort_keys=True
     )
-    assert max_response["stats"]["countedRowCount"] == 67
+    assert max_response["stats"]["countedRowCount"] == 72
     assert all_response["stats"]["countedRowCount"] == 104
 
 

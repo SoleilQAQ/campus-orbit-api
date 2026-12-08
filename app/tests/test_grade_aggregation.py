@@ -160,18 +160,27 @@ def test_case3_grade_labels_use_gpa_without_label_table() -> None:
     ]
 
     result = aggregate_grades(rows, caliber="max")
-    [entry] = _entries(result, "PE1001")
-    counted = entry["counted"]
-    assert counted is not None
-    assert counted["score"] == "优"
-    assert counted["scoreValue"] is None
-    assert counted["gpaValue"] == pytest.approx(4.5)
-    assert counted["passed"] is True
-    assert counted["passReason"] is None
+    entries = _entries(result, "PE1001")
+    # 同课号跨学期正常修读拆成四门课，每组各自取该学期的行。
+    assert [entry["counted"]["semester"] for entry in entries] == [
+        "2024-2025-1",
+        "2024-2025-2",
+        "2025-2026-1",
+        "2025-2026-2",
+    ]
+    assert [entry["counted"]["score"] for entry in entries] == ["优", "良", "良", "中"]
+    assert all(entry["counted"]["scoreValue"] is None for entry in entries)
+    assert [entry["counted"]["gpaValue"] for entry in entries] == pytest.approx(
+        [4.5, 3.5, 3.5, 2.5]
+    )
+    assert all(entry["counted"]["passed"] is True for entry in entries)
+    assert all(entry["counted"]["passReason"] is None for entry in entries)
     # 95 来自 4.5 * 10 + 50，不查任何标签表。
-    assert result["stats"]["averageScore"] == pytest.approx(95.0)
-    assert result["stats"]["gpa"] == pytest.approx(4.5)
-    assert result["stats"]["totalCredits"] == 1.0
+    assert result["stats"]["courseCount"] == 4
+    assert result["stats"]["countedRowCount"] == 4
+    assert result["stats"]["averageScore"] == pytest.approx((95 + 85 + 85 + 75) / 4)
+    assert result["stats"]["gpa"] == pytest.approx((4.5 + 3.5 + 3.5 + 2.5) / 4)
+    assert result["stats"]["totalCredits"] == 4.0
 
     all_result = aggregate_grades(rows, caliber="all")
     assert all_result["stats"]["countedRowCount"] == 4
@@ -209,7 +218,7 @@ def test_case4_deferred_row_counts_in_all_caliber() -> None:
     assert len(max_result["stats"]["unresolved"]) == 1
 
 
-def test_case5_cross_semester_repeats_group_by_code_and_keep_input_order() -> None:
+def test_case5_cross_semester_repeats_split_by_semester_and_keep_input_order() -> None:
     rows = [
         _row("PE2001", "晨训", "1", "良", "3.5", semester="2023-2024-1", makeup="", attempt="正常考试"),
         _row("PE2002", "读书活动I", "1", "良", "3.5", semester="2023-2024-1", makeup="", attempt="正常考试"),
@@ -222,29 +231,59 @@ def test_case5_cross_semester_repeats_group_by_code_and_keep_input_order() -> No
     ]
 
     result = aggregate_grades(rows, caliber="max")
-    assert result["stats"]["courseCount"] == 3
-    assert result["stats"]["countedRowCount"] == 3
+    # 同课号跨学期正常修读按 (课程号, 开课学期) 拆开：晨训 4 组、两个读书活动各 2 组。
+    assert result["stats"]["courseCount"] == 8
+    assert result["stats"]["countedRowCount"] == 8
+    assert result["stats"]["totalCredits"] == 8.0
+    # 已获学分的去重单位是拆分后的课程，每学期各计一次。
+    assert result["stats"]["earnedCredits"] == 8.0
 
-    morning = _entries(result, "PE2001")[0]
-    assert morning["attemptCount"] == 4
-    assert [attempt["rowOrdinal"] for attempt in morning["attempts"]] == [0, 2, 4, 6]
-    assert morning["counted"]["rowOrdinal"] == 2
-    assert morning["counted"]["gpaValue"] == pytest.approx(4.5)
+    morning = _entries(result, "PE2001")
+    assert [entry["counted"]["semester"] for entry in morning] == [
+        "2023-2024-1",
+        "2023-2024-2",
+        "2024-2025-1",
+        "2024-2025-2",
+    ]
+    assert [entry["counted"]["rowOrdinal"] for entry in morning] == [0, 2, 4, 6]
+    assert [entry["counted"]["gpaValue"] for entry in morning] == pytest.approx(
+        [3.5, 4.5, 2.5, 4.0]
+    )
+    assert all(entry["attemptCount"] == 1 for entry in morning)
 
-    reading1 = _entries(result, "PE2002")[0]
-    assert reading1["attemptCount"] == 2
-    assert [attempt["rowOrdinal"] for attempt in reading1["attempts"]] == [1, 5]
-    assert reading1["counted"]["rowOrdinal"] == 5
+    reading1 = _entries(result, "PE2002")
+    assert [entry["counted"]["semester"] for entry in reading1] == [
+        "2023-2024-1",
+        "2023-2024-2",
+    ]
+    assert [entry["counted"]["rowOrdinal"] for entry in reading1] == [1, 5]
 
-    reading2 = _entries(result, "PE2003")[0]
-    assert reading2["attemptCount"] == 2
-    assert [attempt["rowOrdinal"] for attempt in reading2["attempts"]] == [3, 7]
-    assert reading2["counted"]["rowOrdinal"] == 7
+    reading2 = _entries(result, "PE2003")
+    assert [entry["counted"]["semester"] for entry in reading2] == [
+        "2023-2024-1",
+        "2023-2024-2",
+    ]
+    assert [entry["counted"]["rowOrdinal"] for entry in reading2] == [3, 7]
+
+    # 课程条目顺序仍按组首次出现顺序。
+    assert [
+        (entry["courseCode"], entry["counted"]["semester"]) for entry in result["courses"]
+    ] == [
+        ("PE2001", "2023-2024-1"),
+        ("PE2002", "2023-2024-1"),
+        ("PE2001", "2023-2024-2"),
+        ("PE2003", "2023-2024-1"),
+        ("PE2001", "2024-2025-1"),
+        ("PE2002", "2023-2024-2"),
+        ("PE2001", "2024-2025-2"),
+        ("PE2003", "2023-2024-2"),
+    ]
 
     # all 口径：每条按行条目 attempts 只含自身，按输入序排列（稳定标识），不推断时序。
     all_result = aggregate_grades(rows, caliber="all")
-    assert all_result["stats"]["courseCount"] == 3
+    assert all_result["stats"]["courseCount"] == 8
     assert all_result["stats"]["countedRowCount"] == 8
+    assert all_result["stats"]["earnedCredits"] == 8.0
     assert [entry["counted"]["rowOrdinal"] for entry in all_result["courses"]] == list(range(8))
     for entry in all_result["courses"]:
         assert entry["attemptCount"] == 1
@@ -254,6 +293,163 @@ def test_case5_cross_semester_repeats_group_by_code_and_keep_input_order() -> No
     assert [entry["counted"]["rowOrdinal"] for entry in _entries(all_result, "PE2001")] == [0, 2, 4, 6]
     assert [entry["counted"]["rowOrdinal"] for entry in _entries(all_result, "PE2002")] == [1, 5]
     assert [entry["counted"]["rowOrdinal"] for entry in _entries(all_result, "PE2003")] == [3, 7]
+
+
+def test_retake_rows_follow_original_offering_semester() -> None:
+    rows = [
+        _row("06110032", "大学英语IV", "2", "23", "0", semester="2024-2025-2"),
+        _row(
+            "06110032",
+            "大学英语IV",
+            "2",
+            "0",
+            "0",
+            semester="2024-2025-2",
+            makeup="2025-2026-1",
+            attempt="补考一",
+            flag="缺考",
+        ),
+        _row("05110038", "算法分析与设计", "2.5", "47", "0", semester="2025-2026-1"),
+        _row(
+            "05110038",
+            "算法分析与设计",
+            "2.5",
+            "0",
+            "0",
+            semester="2025-2026-1",
+            makeup="2025-2026-2",
+            attempt="补考一",
+            flag="缺考",
+        ),
+    ]
+
+    result = aggregate_grades(rows, caliber="max")
+    assert result["stats"]["courseCount"] == 2
+    assert result["stats"]["countedRowCount"] == 2
+
+    [english] = _entries(result, "06110032")
+    assert english["attemptCount"] == 2
+    assert [attempt["rowOrdinal"] for attempt in english["attempts"]] == [0, 1]
+    assert english["counted"]["rowOrdinal"] == 0
+    assert english["counted"]["semester"] == "2024-2025-2"
+    # 补考行仍属于原开课学期，不按补重学期另立一组。
+    assert english["attempts"][1]["semester"] == "2024-2025-2"
+    assert english["attempts"][1]["makeupSemester"] == "2025-2026-1"
+
+    [algorithm] = _entries(result, "05110038")
+    assert algorithm["attemptCount"] == 2
+    assert algorithm["counted"]["rowOrdinal"] == 2
+    assert algorithm["counted"]["semester"] == "2025-2026-1"
+    assert algorithm["attempts"][1]["semester"] == "2025-2026-1"
+    assert algorithm["attempts"][1]["makeupSemester"] == "2025-2026-2"
+
+    assert len(result["courses"]) == 2
+
+
+def test_empty_row_semester_with_makeup_attaches_to_same_code_group() -> None:
+    rows = [
+        _row("E1", "唯一组", "2", "70", "2.0", semester="2024-2025-1"),
+        _row("E1", "唯一组", "2", "80", "3.0", semester="", makeup="2025-2026-1", attempt="补考一"),
+        _row("E2", "多组课", "1", "60", "1.0", semester="2023-2024-1"),
+        _row("E2", "多组课", "1", "70", "2.0", semester="2024-2025-1"),
+        _row("E2", "多组课", "1", "90", "4.0", semester="", makeup="2025-2026-2", attempt="补考一"),
+        _row("E3", "无前组", "1", "80", "3.0", semester="", makeup="2024-2025-2", attempt="补考一"),
+    ]
+
+    result = aggregate_grades(rows, caliber="max")
+    assert result["stats"]["courseCount"] == 4
+    assert result["stats"]["countedRowCount"] == 4
+
+    # 同课程号只有一组：挂到该组。
+    [single] = _entries(result, "E1")
+    assert [attempt["rowOrdinal"] for attempt in single["attempts"]] == [0, 1]
+    assert single["counted"]["rowOrdinal"] == 1
+    assert single["attempts"][1]["semester"] is None
+
+    # 同课程号多组：挂到输入顺序中最近的前一组（2024-2025-1），不是更早的组。
+    multiple = _entries(result, "E2")
+    assert [
+        [attempt["rowOrdinal"] for attempt in entry["attempts"]] for entry in multiple
+    ] == [[2], [3, 4]]
+    assert [entry["attempts"][0]["semester"] for entry in multiple] == [
+        "2023-2024-1",
+        "2024-2025-1",
+    ]
+    assert multiple[1]["attempts"][1]["semester"] is None
+    assert multiple[1]["counted"]["rowOrdinal"] == 4
+
+    # 没有同号已有组时自成一门，但不按补重学期另立课程身份。
+    [orphan] = _entries(result, "E3")
+    assert orphan["attemptCount"] == 1
+    assert orphan["counted"]["semester"] is None
+    assert orphan["counted"]["makeupSemester"] == "2024-2025-2"
+
+    # courseCount 不因补重学期增加：E1 一组、E2 两组、E3 一组。
+    assert len(result["courses"]) == 4
+
+    # all 口径的课程身份与 max 一致：E1 两行同组、E2 后两行同组。
+    all_result = aggregate_grades(rows, caliber="all")
+    assert all_result["stats"]["courseCount"] == 4
+    assert all_result["stats"]["countedRowCount"] == 6
+
+
+def test_earned_credits_dedup_by_split_course_not_course_code() -> None:
+    rows = [
+        _row("R1", "补重课", "3", "80", "3.0", semester="2024-2025-1"),
+        _row(
+            "R1",
+            "补重课",
+            "3",
+            "85",
+            "3.5",
+            semester="2024-2025-1",
+            makeup="2024-2025-2",
+            attempt="重修一",
+        ),
+        _row(
+            "R1",
+            "补重课",
+            "3",
+            "90",
+            "4.0",
+            semester="2024-2025-1",
+            makeup="2025-2026-1",
+            attempt="补考一",
+        ),
+        _row("ACT", "活动课", "0.5", "优", "4.5", semester="2024-2025-1"),
+        _row("ACT", "活动课", "0.5", "良", "3.5", semester="2024-2025-2"),
+    ]
+
+    max_result = aggregate_grades(rows, caliber="max")
+    assert max_result["stats"]["courseCount"] == 3
+    # 同开课学期的补重行仍只计一次；跨学期活动课每学期各计一次。
+    assert max_result["stats"]["earnedCredits"] == pytest.approx(3.0 + 0.5 + 0.5)
+    assert max_result["stats"]["totalCredits"] == pytest.approx(3.0 + 0.5 + 0.5)
+
+    all_result = aggregate_grades(rows, caliber="all")
+    assert all_result["stats"]["countedRowCount"] == 5
+    assert all_result["stats"]["totalCredits"] == pytest.approx(3.0 * 3 + 0.5 + 0.5)
+    # all 的已获学分同样按 (课程号, 开课学期) 去重。
+    assert all_result["stats"]["earnedCredits"] == pytest.approx(3.0 + 0.5 + 0.5)
+
+
+def test_missing_course_code_rows_keep_one_group_each() -> None:
+    rows = [
+        _row(None, "无编号课一", "1", "80", "3.0", semester="2024-2025-1"),
+        _row(None, "无编号课一", "1", "90", "4.0", semester="2024-2025-1"),
+        _row(None, "无编号课二", "1", "70", "2.0", semester="2024-2025-2"),
+    ]
+
+    max_result = aggregate_grades(rows, caliber="max")
+    assert max_result["stats"]["courseCount"] == 3
+    assert max_result["stats"]["countedRowCount"] == 3
+    assert all(entry["attemptCount"] == 1 for entry in max_result["courses"])
+    assert max_result["stats"]["earnedCredits"] == 3.0
+
+    all_result = aggregate_grades(rows, caliber="all")
+    assert all_result["stats"]["courseCount"] == 3
+    assert all_result["stats"]["countedRowCount"] == 3
+    assert all_result["stats"]["earnedCredits"] == 3.0
 
 
 def test_case6_all_attempts_absent_or_deferred_are_unresolved_in_max() -> None:
@@ -439,6 +635,26 @@ def _ref_effective_score(row: GradeRow) -> float | None:
     return None
 
 
+def _ref_course_keys(rows: list[GradeRow]) -> list[Any]:
+    """参考实现的课程身份：max 的分组键，all 的去重键。"""
+    keys: list[Any] = []
+    latest: dict[str, Any] = {}
+    for index, row in enumerate(rows):
+        code = row.course_code
+        if code is None:
+            keys.append(("missing", index))
+            continue
+        if row.row_semester is not None:
+            key: Any = (code, row.row_semester)
+        elif row.makeup_semester is not None:
+            key = latest.get(code, (code, None))
+        else:
+            key = (code, None)
+        latest[code] = key
+        keys.append(key)
+    return keys
+
+
 def _reference_aggregate(rows: list[Mapping[str, Any]], *, caliber: str) -> dict[str, Any]:
     """按定义直接循环累加的参考实现，用来和模块做差分。"""
     states: list[tuple[GradeRow, bool | None, str | None]] = []
@@ -447,20 +663,18 @@ def _reference_aggregate(rows: list[Mapping[str, Any]], *, caliber: str) -> dict
         passed, reason = _ref_classify(row)
         states.append((row, passed, reason))
 
+    course_keys = _ref_course_keys([row for row, _, _ in states])
+
     unresolved_count = 0
     if caliber == "all":
         counted_indices = list(range(len(states)))
-        keys = {
-            row.course_code if row.course_code is not None else ("missing", index)
-            for index, (row, _, _) in enumerate(states)
-        }
-        course_count = len(keys)
+        course_count = len(set(course_keys))
         unresolved_count = sum(1 for _, _, reason in states if reason == "unknown")
     else:
         order: list[Any] = []
         groups: dict[Any, list[int]] = {}
-        for index, (row, _, _) in enumerate(states):
-            key = row.course_code if row.course_code is not None else ("missing", index)
+        for index in range(len(states)):
+            key = course_keys[index]
             if key not in groups:
                 order.append(key)
                 groups[key] = []
@@ -523,14 +737,15 @@ def _reference_aggregate(rows: list[Mapping[str, Any]], *, caliber: str) -> dict
     average_score = sum(scores) / len(scores) if scores else None
 
     earned_credits = 0.0
-    seen_codes: set[str] = set()
-    for row, passed, _ in counted:
+    seen_course_keys: set[Any] = set()
+    for index in counted_indices:
+        row, passed, _ = states[index]
         if passed is not True:
             continue
-        if row.course_code is not None:
-            if row.course_code in seen_codes:
-                continue
-            seen_codes.add(row.course_code)
+        key = course_keys[index]
+        if key in seen_course_keys:
+            continue
+        seen_course_keys.add(key)
         if row.credit is not None:
             earned_credits += row.credit
 
@@ -664,14 +879,42 @@ def test_case10_max_derived_from_full_set_matches_direct_max() -> None:
 # 真实 fixture（用例 11 / 12）
 # ---------------------------------------------------------------------------
 
-FIXTURE_EXPECTATIONS: dict[str, dict[str, tuple[int, float, float, float]]] = {
+FIXTURE_EXPECTATIONS: dict[str, dict[str, dict[str, float]]] = {
     "grades_account1_all.json": {
-        "all": (104, 239.5, 55.6635, 1.2708),
-        "max": (67, 145.5, 71.7015, 1.9852),
+        "all": {
+            "courseCount": 72,
+            "countedRowCount": 104,
+            "totalCredits": 239.5,
+            "earnedCredits": 122.5,
+            "averageScore": 55.6635,
+            "gpa": 1.2708,
+        },
+        "max": {
+            "courseCount": 72,
+            "countedRowCount": 72,
+            "totalCredits": 149.5,
+            "earnedCredits": 122.5,
+            "averageScore": 72.9028,
+            "gpa": 2.0358,
+        },
     },
     "grades_account2_all.json": {
-        "all": (83, 181.5, 70.8554, 2.33),
-        "max": (67, 145.5, 80.0896, 2.8172),
+        "all": {
+            "courseCount": 72,
+            "countedRowCount": 83,
+            "totalCredits": 181.5,
+            "earnedCredits": 149.5,
+            "averageScore": 70.8554,
+            "gpa": 2.33,
+        },
+        "max": {
+            "courseCount": 72,
+            "countedRowCount": 72,
+            "totalCredits": 149.5,
+            "earnedCredits": 149.5,
+            "averageScore": 80.2917,
+            "gpa": 2.8288,
+        },
     },
 }
 
@@ -685,23 +928,24 @@ def test_case11_12_real_account_fixture(filename: str, caliber: str) -> None:
 
     rows = json.loads(path.read_text(encoding="utf-8"))
     result = aggregate_grades(rows, caliber=caliber)
-    expected_rows, expected_credits, expected_average, expected_gpa = FIXTURE_EXPECTATIONS[filename][caliber]
+    expected = FIXTURE_EXPECTATIONS[filename][caliber]
     stats = result["stats"]
 
-    assert stats["courseCount"] == 67
-    assert stats["countedRowCount"] == expected_rows
-    assert stats["totalCredits"] == expected_credits
-    assert abs(stats["averageScore"] - expected_average) < 0.01
-    assert abs(stats["gpa"] - expected_gpa) < 0.01
+    assert stats["courseCount"] == expected["courseCount"]
+    assert stats["countedRowCount"] == expected["countedRowCount"]
+    assert stats["totalCredits"] == expected["totalCredits"]
+    assert stats["earnedCredits"] == expected["earnedCredits"]
+    assert abs(stats["averageScore"] - expected["averageScore"]) < 0.01
+    assert abs(stats["gpa"] - expected["gpa"]) < 0.01
 
-    assert len(result["courses"]) == expected_rows
     if caliber == "all":
         # all 口径：一条修读行一个条目，attempts 只含自身；
         # len(courses) == countedRowCount，不等于 courseCount（门数）。
         assert len(result["courses"]) == stats["countedRowCount"]
         assert all(entry["attemptCount"] == 1 and len(entry["attempts"]) == 1 for entry in result["courses"])
     else:
-        # max 口径：一门课一个条目，attempts 为该编号全量尝试。
+        # max 口径：一门拆分后的课程一个条目，attempts 为该组全量尝试。
+        assert len(result["courses"]) == stats["courseCount"]
         assert all(entry["attemptCount"] == len(entry["attempts"]) for entry in result["courses"])
 
     if caliber == "max":
