@@ -11,3 +11,5 @@ __pycache__/
 .pytest_cache/
 
  test_main.http
+# App 更新包（由 scripts/publish_android_release.py 生成，部署时挂载）
+/release_assets/

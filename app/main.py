@@ -12,6 +12,7 @@ from app.api.health import router as health_router
 from app.api.academic import router as academic_router
 from app.api.geo import router as geo_router
 from app.platform.routes import router as platform_router
+from app.api.app_release import router as app_release_router
 from app.core.errors import http_exception_handler, validation_exception_handler
 from app.middlewares.request_id import request_id_middleware
 from app.middlewares.logging import LoggingMiddleware
@@ -54,6 +55,7 @@ app.include_router(health_router)
 app.include_router(academic_router)
 app.include_router(geo_router)
 app.include_router(platform_router)
+app.include_router(app_release_router)
 
 @app.get("/health")
 async def health():
