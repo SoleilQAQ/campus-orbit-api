@@ -5,9 +5,62 @@ from uuid import UUID
 
 import pytest
 
+import app.platform.routes as platform_routes
 import app.platform.services as platform_services
+from app.main import app
+from app.platform.deps import get_current_user
 from app.platform.services import AuthService, StudentService
 from app.platform.settings import platform_settings
+
+
+@pytest.mark.asyncio
+async def test_query_student_requires_authentication(client):
+    response = await client.get("/api/query/student", params={"keyword": "student-1"})
+
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_query_student_forbids_student(client):
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="student")
+    try:
+        response = await client.get(
+            "/api/query/student",
+            params={"keyword": "student-1"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_query_student_allows_admin(monkeypatch, client):
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role="admin")
+
+    async def fake_search_students(self, keyword):
+        assert keyword == "student-1"
+        return {"items": [{"studentId": "student-1"}]}
+
+    monkeypatch.setattr(
+        platform_routes.PlatformRepo,
+        "search_students",
+        fake_search_students,
+    )
+    try:
+        response = await client.get(
+            "/api/query/student",
+            params={"keyword": "student-1"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "success": True,
+        "data": {"items": [{"studentId": "student-1"}]},
+        "message": "",
+    }
 
 
 @pytest.mark.asyncio

@@ -48,7 +48,7 @@ async def me(u=Depends(get_current_user)):
 async def query_student(
     keyword: str = Query(..., min_length=1, description="搜索关键字（学号、姓名、班级、专业）"),
     db: AsyncSession = Depends(get_db),
-    _=Depends(get_current_user)  # 需要登录才能查询
+    _=Depends(require_role("admin"))
 ):
     """
     根据关键字搜索学生信息
